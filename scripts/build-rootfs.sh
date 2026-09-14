@@ -302,7 +302,8 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         for service in \
             smartmontools.service smartd.service \
             systemd-networkd.service systemd-networkd.socket \
-            systemd-networkd-wait-online.service
+            systemd-networkd-wait-online.service \
+            apt-daily.timer apt-daily-upgrade.timer
         do
             service_state=$(systemctl is-enabled "$service" 2>/dev/null || true)
             if [[ $service_state == enabled* ]]; then

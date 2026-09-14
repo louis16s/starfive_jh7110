@@ -142,6 +142,13 @@ class BootConfig(unittest.TestCase):
             "systemd-networkd-wait-online.service",
         ):
             self.assertIn(f"disable {unit}", policy)
+        # apt's daily timers assume a machine that is always on, always online
+        # and has the right time: this board boots months behind until NTP
+        # syncs, so its fetches fail TLS and it burns card IO for nothing, and
+        # with no unattended-upgrades installed the upgrade timer is not
+        # security patching but a bare `apt-get upgrade` nobody is watching.
+        for unit in ("apt-daily.timer", "apt-daily-upgrade.timer"):
+            self.assertIn(f"disable {unit}", policy)
         # The first rule that matches a unit is the one that counts, so this has
         # to be read before systemd's own file.
         self.assertLess(Path(preset).name, "90-systemd.preset")
@@ -160,6 +167,8 @@ class BootConfig(unittest.TestCase):
             "systemd-networkd.service",
             "systemd-networkd.socket",
             "systemd-networkd-wait-online.service",
+            "apt-daily.timer",
+            "apt-daily-upgrade.timer",
         ):
             self.assertIn(unit, rootfs[:check])
         # Removing the symlinks by hand looks like it worked here and is undone

@@ -45,3 +45,21 @@ disable smartmontools.service
 disable systemd-networkd.service
 disable systemd-networkd.socket
 disable systemd-networkd-wait-online.service
+
+# apt's daily timers are written for a machine that is always on, always
+# online and has the right time.  This board is none of those.  It has no
+# battery RTC, so it boots with a clock that is months behind and stays there
+# until NTP syncs - and until it does, fetching package lists fails TLS
+# validation and the job burns CPU and card IO to produce nothing.  When it
+# does sync, the job downloads and decompresses tens of megabytes onto the one
+# SD card the desktop is running from, at an hour nobody asked for.
+#
+# Nothing here is security patching: the image installs no Recommends, so
+# unattended-upgrades is not present, and apt-daily-upgrade therefore does not
+# apply curated security updates - it runs a bare `apt-get upgrade` that can
+# replace packages on a board with nobody watching.
+#
+# `apt-get update` by hand still works and is the intended way to update this
+# image, and systemctl enable on either timer gets the old behaviour back.
+disable apt-daily.timer
+disable apt-daily-upgrade.timer
