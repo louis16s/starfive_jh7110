@@ -99,6 +99,30 @@ cat /var/log/lightdm/x-0.log /var/log/Xorg.0.log 2>/dev/null | tail -60
 
 先确认 XFCE 会话本身能起：在 tty 上以桌面账户登录后手动跑一次 `startxfce4`。
 
+## Xorg 日志里有 `modeset(G0): KMS doesn't support dumb interface`
+
+**这不是故障，每次启动都出现，可以直接忽略。** 板子上有两个 DRM 节点：
+
+~~~sh
+grep -a 'using drv' /var/log/Xorg.0.log
+~~~
+
+| 节点 | 设备 | 作用 |
+| --- | --- | --- |
+| `/dev/dri/card1` | `/sys/devices/platform/display-subsystem/drm/card1` 显示控制器 | 被选为主设备 `modeset(0)`，HDMI 由它输出 |
+| `/dev/dri/card0` | `/sys/devices/platform/soc/18000000.gpu/drm/card0` PowerVR | 只做渲染，不实现 KMS 的 dumb buffer 接口 |
+
+Xorg 默认把第二个 DRM 设备自动加成 GPU 屏幕（AutoAddGPU），于是这次建屏尝试
+必然失败，在日志里留下两行 `(EE)`。它不影响显示：紧接着 `modeset(0)` 照常
+完成 EDID 读取和模式设置，`modeset(G0)` 失败后就不再使用。实板连续两次启动
+（`Xorg.0.log` 与 `Xorg.0.log.old`）都选了同样的两个节点、吐出同样两行。
+
+**不要**为了让日志干净去加 `ServerFlags` 的 `AutoAddGPU`，也不要给
+`20-jh7110-safe-desktop.conf` 的 `Section "Device"` 加 `BusID`。当前配置
+故意不带 BusID（`tests/test-boot-config.py` 会拦住它），主设备是在
+`no primary bus or device found` 之后回落到显示控制器选出来的；改动设备
+选择这条路径换来的只是日志少两行，代价却可能是**开机没有显示**。
+
 ## 桌面是软件渲染 / 很卡
 
 ~~~sh
