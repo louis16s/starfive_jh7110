@@ -3,6 +3,7 @@
 from pathlib import Path
 import configparser
 import unittest
+import xml.etree.ElementTree as ElementTree
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -383,6 +384,28 @@ class BootConfig(unittest.TestCase):
         self.assertEqual(lightdm["Seat:*"]["greeter-hide-users"], "false")
         self.assertEqual(lightdm["Seat:*"]["greeter-show-manual-login"], "false")
         self.assertEqual(lightdm["Seat:*"]["allow-guest"], "false")
+
+    def test_the_window_manager_compositor_stays_off(self):
+        # xfwm4's compositor is the one desktop setting this image ships, and
+        # it is off: on the software-rendered X11 path every window move
+        # becomes another full-screen repaint through llvmpipe.  The default
+        # for the property is on, so nothing keeps it off except this file --
+        # and a misspelled property name does not fail, it quietly composites
+        # again.  Read the tree instead of the text so a typo is a failure, and
+        # pin the channel the way xfconf resolves it: from the file name.
+        path = "rootfs/overlay/etc/xdg/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml"
+        self.assertEqual(Path(path).stem, "xfwm4")
+        channel = ElementTree.fromstring(read(path))
+        self.assertEqual(channel.tag, "channel")
+        self.assertEqual(channel.get("name"), "xfwm4")
+        general = channel.find("property[@name='general']")
+        self.assertIsNotNone(general, "the general property is missing")
+        self.assertEqual(general.get("type"), "empty")
+        settings = {
+            property_.get("name"): (property_.get("type"), property_.get("value"))
+            for property_ in general.findall("property")
+        }
+        self.assertEqual(settings, {"use_compositing": ("bool", "false")})
 
     def test_the_chroot_payload_is_one_string(self):
         # The customisation script is one single-quoted argument, so a single
