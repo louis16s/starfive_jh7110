@@ -81,7 +81,7 @@ class Runtime(unittest.TestCase):
         self.assertIn('destination is required', result.stderr)
 
     def graphics(self, renderer='PowerVR Rogue', connected=True, firmware=True,
-                 vulkan_renderer=None, drop=()):
+                 vulkan_renderer=None, drop=(), failing=(), renderers=None):
         (self.root / 'sys/module/pvrsrvkm').mkdir(parents=True)
         for name in ['rgx.fw.36.50.54.182', 'rgx.sh.36.50.54.182']:
             if firmware or name.startswith('rgx.fw'):
@@ -100,8 +100,15 @@ class Runtime(unittest.TestCase):
         # arguments before exec'ing the real command.
         self.command('env', 'while [ $# -gt 0 ]; do case $1 in *=*) shift ;; *) break ;; esac; done; exec "$@"')
         for command in ['vulkaninfo', 'glxinfo', 'eglinfo']:
-            rendered = vulkan_renderer if command == 'vulkaninfo' and vulkan_renderer else renderer
-            self.command(command, f'echo "{rendered}"')
+            rendered = (renderers or {}).get(command)
+            if rendered is None:
+                rendered = vulkan_renderer if command == 'vulkaninfo' and vulkan_renderer else renderer
+            body = f'echo "{rendered}"'
+            if command in failing:
+                # eglinfo -B exits 2 on this image while still printing a full
+                # renderer report, so the stubs have to be able to do both.
+                body += '\nexit 2'
+            self.command(command, body)
         for command in ['drm_info', 'xrandr']:
             self.command(command, 'echo OK')
         # Simulate a tool the image did not ship, after the stubs exist.
@@ -152,6 +159,28 @@ class Runtime(unittest.TestCase):
         self.assertNotIn('FAIL OpenGL', result.stdout)
         self.assertIn('诊断失败计数: 0', result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_eglinfo_nonzero_exit_with_a_software_renderer_is_a_warning(self):
+        # The board's eglinfo -B prints a full llvmpipe report and then exits 2:
+        # with AccelMethod none there is no DRI2 screen to attach to, so the
+        # non-zero status is part of the designed path rather than a defect.
+        # Judging GL/EGL by the exit code alone failed the whole diagnostic on a
+        # healthy board, and no test caught it because every stub exited 0.
+        result = self.graphics(renderer='llvmpipe', vulkan_renderer='PowerVR Rogue',
+                               failing=['eglinfo'])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('PASS Vulkan', result.stdout)
+        self.assertIn('WARN EGL', result.stdout)
+        self.assertNotIn('FAIL EGL', result.stdout)
+        self.assertIn('诊断失败计数: 0', result.stdout)
+
+    def test_eglinfo_nonzero_exit_without_a_renderer_still_fails(self):
+        # The exit code stays meaningful when the tool named no renderer at all:
+        # a GL/EGL probe that fails without evidence is still a broken stack.
+        result = self.graphics(renderers={'eglinfo': 'unexpected error'},
+                               failing=['eglinfo'])
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FAIL EGL: 命令失败', result.stdout)
 
     def test_missing_display_does_not_fail_the_run(self):
         # Serial or SSH sessions have no DISPLAY; that is an untestable path,

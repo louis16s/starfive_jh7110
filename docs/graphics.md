@@ -114,6 +114,10 @@ X11 保留 modesetting 的软件显示路径，并默认关闭 XFWM 合成，减
   （`/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf`），软件 GLX/EGL
   是设计结果而不是 GPU 故障；硬件加速由 Vulkan 一项负责证明。报成
   FAIL 会让每次桌面自检都在正常配置下失败。
+  **这一路的判据是输出里的 renderer 证据而不是退出码**：没有 DRI2 screen
+  可挂时 `eglinfo -B` 会打完一整份 llvmpipe 报告再以 2 退出，所以退出码只在
+  输出里没有任何 renderer 证据时用来区分"工具自己坏了"和"工具没认出 GPU"。
+  只看退出码会让正常配置的板子恒定 `FAIL EGL`（2026-09-14 实板复现）。
 - 未设置 `DISPLAY` 时（串口或 SSH 会话）只记 WARN 并跳过 X11 检测。
   这项检查在无桌面会话时无从执行，报成失败会让整份诊断恒定非零。
 

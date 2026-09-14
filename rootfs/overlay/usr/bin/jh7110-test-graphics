@@ -73,43 +73,62 @@ probe() {
         failures=$((failures + 1))
         return
     fi
-    local result
-    if result=$(timeout 30 "$@" 2>&1); then
+    # 退出码本身不能当作判据：板子上 `eglinfo -B` 会打完一整份 llvmpipe 报告后
+    # 以 2 退出（X11 是 AccelMethod=none，没有 DRI2 screen 可挂），只看退出码
+    # 会把一台正常的板子判成 GPU 故障。所以先收输出，再按 renderer 证据分流。
+    local result status=0
+    result=$(timeout 30 "$@" 2>&1) || status=$?
+    if [[ -n "$result" ]]; then
         printf '%s\n' "$result"
-        case "$label" in
-            # Vulkan 是这块板子上唯一的硬件加速证据：IMG ICD 只选择厂商
-            # 驱动，所以软件渲染器在这里就是 GPU 不工作。
-            Vulkan)
-                if grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$result"; then
-                    printf 'FAIL %s: 发现软件渲染器，不能确认硬件加速通过\n' "$label"
-                    failures=$((failures + 1))
-                elif ! grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$result"; then
-                    printf 'FAIL %s: 没有 PowerVR renderer/device 证据\n' "$label"
-                    failures=$((failures + 1))
-                else
-                    printf 'PASS %s: 发现 PowerVR 设备\n' "$label"
-                fi
-                ;;
-            # X11 走 modesetting 且镜像默认 AccelMethod=none
-            # （/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf），所以 GLX 与
-            # EGL 报软件渲染是设计结果，不是 GPU 故障：既不能报 PASS，也不该
-            # 让整份诊断返回失败。硬件加速由上面的 Vulkan 结果负责证明。
-            OpenGL|EGL)
-                if grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$result"; then
-                    printf 'WARN %s: 软件渲染是 X11/modesetting 的默认路径，不算 GPU 加速；请以 Vulkan 结果为准\n' "$label"
-                    warnings=$((warnings + 1))
-                elif ! grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$result"; then
-                    printf 'FAIL %s: 没有 PowerVR renderer/device 证据\n' "$label"
-                    failures=$((failures + 1))
-                else
-                    printf 'PASS %s: 发现 PowerVR 设备\n' "$label"
-                fi
-                ;;
-        esac
-    else
-        printf 'FAIL %s: 命令失败或超时\n%s\n' "$label" "$result"
-        failures=$((failures + 1))
     fi
+    case "$label" in
+        # Vulkan 是这块板子上唯一的硬件加速证据：IMG ICD 只选择厂商
+        # 驱动，所以软件渲染器在这里就是 GPU 不工作。
+        Vulkan)
+            if ((status != 0)); then
+                printf 'FAIL %s: 命令失败或超时\n' "$label"
+                failures=$((failures + 1))
+            elif grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$result"; then
+                printf 'FAIL %s: 发现软件渲染器，不能确认硬件加速通过\n' "$label"
+                failures=$((failures + 1))
+            elif ! grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$result"; then
+                printf 'FAIL %s: 没有 PowerVR renderer/device 证据\n' "$label"
+                failures=$((failures + 1))
+            else
+                printf 'PASS %s: 发现 PowerVR 设备\n' "$label"
+            fi
+            ;;
+        # X11 走 modesetting 且镜像默认 AccelMethod=none
+        # （/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf），所以 GLX 与
+        # EGL 报软件渲染是设计结果，不是 GPU 故障：既不能报 PASS，也不该
+        # 让整份诊断返回失败。硬件加速由上面的 Vulkan 结果负责证明。
+        #
+        # 这一路按输出里的 renderer 证据分流，不看退出码；退出码只在输出里
+        # 没有任何 renderer 证据时，用来区分"工具自己坏了"和"工具没认出 GPU"。
+        OpenGL|EGL)
+            if ((status == 124)); then
+                printf 'FAIL %s: 命令超时\n' "$label"
+                failures=$((failures + 1))
+            elif grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$result"; then
+                printf 'WARN %s: 软件渲染是 X11/modesetting 的默认路径，不算 GPU 加速；请以 Vulkan 结果为准\n' "$label"
+                warnings=$((warnings + 1))
+            elif grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$result"; then
+                printf 'PASS %s: 发现 PowerVR 设备\n' "$label"
+            elif ((status != 0)); then
+                printf 'FAIL %s: 命令失败（退出码 %s）\n' "$label" "$status"
+                failures=$((failures + 1))
+            else
+                printf 'FAIL %s: 没有 PowerVR renderer/device 证据\n' "$label"
+                failures=$((failures + 1))
+            fi
+            ;;
+        *)
+            if ((status != 0)); then
+                printf 'FAIL %s: 命令失败或超时\n' "$label"
+                failures=$((failures + 1))
+            fi
+            ;;
+    esac
 }
 
 printf 'JH7110 图形诊断\nKernel: %s\nSession: %s\n' "$(uname -r)" "${XDG_SESSION_TYPE:-unknown}"
