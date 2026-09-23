@@ -1211,6 +1211,31 @@ class WizardTests(Sandbox):
             self.assertIn(name, wizard.stack.named, name)
         self.assertEqual(wizard.stack.visible_child, "welcome")
 
+    def test_password_visibility_button_toggles_both_password_fields(self):
+        wizard = self.wizard()
+        self.walk_to(wizard, "user")
+        self.assertFalse(wizard.password_entry.visible_text)
+        self.assertFalse(wizard.confirm_entry.visible_text)
+        wizard.password_toggle.emit("clicked")
+        self.assertTrue(wizard.password_entry.visible_text)
+        self.assertTrue(wizard.confirm_entry.visible_text)
+        self.assertEqual(wizard.password_toggle.get_label(), "隐藏密码")
+        wizard.password_toggle.emit("clicked")
+        self.assertFalse(wizard.password_entry.visible_text)
+        self.assertFalse(wizard.confirm_entry.visible_text)
+        self.assertEqual(wizard.password_toggle.get_label(), "显示密码")
+
+    def test_password_requirements_update_as_the_user_types(self):
+        wizard = self.wizard()
+        self.walk_to(wizard, "user")
+        wizard.password_entry.set_text("short")
+        self.assertIn("还需", wizard.password_length_hint.get_text())
+        self.assertIn("oobe-error", wizard.password_length_hint.get_style_context().classes)
+        wizard.password_entry.set_text("long-enough-password")
+        self.assertIn("oobe-good", wizard.password_length_hint.get_style_context().classes)
+        wizard.confirm_entry.set_text("long-enough-password")
+        self.assertIn("oobe-good", wizard.confirmation_hint.get_style_context().classes)
+
     def test_the_window_fits_the_smallest_supported_screen(self):
         wizard = self.wizard()
         width, height = wizard.window.default_size
@@ -1469,6 +1494,13 @@ class WizardTests(Sandbox):
         wizard = self.wizard()
         self.advance(wizard)
         self.assertIn("没有检测到无线网卡", wizard.network_hint.get_text())
+
+    def test_a_connected_ethernet_link_is_reported_as_dhcp_ready(self):
+        oobe.ethernet_connected = lambda: True
+        wizard = self.wizard()
+        self.advance(wizard)
+        self.assertIn("有线网络（DHCP 自动配置）", wizard.network_status.get_text())
+        self.assertTrue(wizard.session.network_configured)
 
     def test_an_offline_machine_can_still_be_set_up(self):
         wizard = self.wizard()

@@ -63,3 +63,17 @@ disable systemd-networkd-wait-online.service
 # image, and systemctl enable on either timer gets the old behaviour back.
 disable apt-daily.timer
 disable apt-daily-upgrade.timer
+
+# Home Assistant is an optional component and the image does not ship it.
+# Its unit carries an [Install] section because `jh7110-ha install` has to be
+# able to enable it, and a unit with an [Install] section and no rule here is
+# enabled by the default above - on a board where `jh7110-ha install` has never
+# run.  The ConditionPathExists in the unit would keep it from starting, but a
+# unit that is enabled and skipped on every boot is a misleading status and a
+# failed dependency waiting for something to order itself after it.
+#
+# This rule is what makes "not installed" mean "not enabled".  The installer
+# runs `systemctl enable --now jh7110-ha.service` after it has built the
+# release, so the ordering here is the one the board actually experiences:
+# disabled by the image, enabled by the command the administrator typed.
+disable jh7110-ha.service

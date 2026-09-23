@@ -120,9 +120,9 @@ sudo jh7110-prepare
 | 页面 | 界面内容 | 默认值 |
 | --- | --- | --- |
 | 欢迎 | 连接 root 后端、显示板卡型号，列出接下来会做的事；连不上时给出原因和「重新连接设置服务」 | 显示板卡名与板型（例：Milk-V Mars 8GB · mars） |
-| 网络 | 无线网络列表，点一条输入密码即可连接；有线已连就直接显示「已通过有线网络连接」 | 可选，**可以跳过**，离线也能设置完 |
+| 网络 | 网线接入后自动通过 DHCP 配置；无线网络可点选并输入密码 | 可选，**可以跳过**，离线也能设置完 |
 | 设备名称 | 一个名称输入框，同步更新 `/etc/hosts`；只接受字母、数字和连字符 | `jh7110-mars` / `jh7110-vf2` |
-| 用户 | 用户名、密码、确认密码；折叠的「高级选项」里有显示名称和 root 说明 | 用户名 `jh7110`；密码至少 8 个字符 |
+| 用户 | 卡片式账户表单，密码可显示/隐藏并实时提示长度和确认状态；折叠的「高级选项」里有显示名称和 root 说明 | 用户名 `jh7110`；密码至少 8 个字符 |
 | 地区 | 语言和区域、时区、键盘布局三个下拉框，后两个可以直接输入 | `zh_CN.UTF-8`、`Asia/Shanghai`、键盘 `us` |
 | SSH | 一个开关，附一句「root 登录始终被拒绝」 | **开启** |
 | 更新 | 只显示 `sudo apt update && sudo apt full-upgrade` 这句话，向导不会在设置过程中升级 | 永远不是阻塞项 |
@@ -148,7 +148,8 @@ English (United Kingdom)、日本語、한국어、Deutsch、Français、Españo
 `/usr/share/X11/xkb/symbols`，所以下拉框里没列出的值也输得进去。
 
 密码按**字符**而不是字节计算长度，三个汉字算三个字符；它只从输入框走到后端，
-完成后输入框立刻清空。显示名称留空时与用户名相同；首次打开这一页时它预填用户名。
+完成后输入框立刻清空。输入框默认隐藏密码，也可点击「显示密码」检查输入。
+显示名称留空时与用户名相同；首次打开这一页时它预填用户名。
 
 没有显示器、没有 GTK、只有串口时走控制台设置（whiptail 界面，提示是英文的）：
 默认账户名同样取自板级 `DEFAULT_USER`，设备名默认值取自板级 `DEFAULT_HOSTNAME`，
@@ -380,6 +381,7 @@ modesetting 且镜像默认 `AccelMethod none`，软件 GLX 是设计路径。
 - docs/graphics.md：HDMI/DRM/GPU 当前状态
 - docs/boot-regression.md：启动链回归记录
 - docs/licenses.md：GPU 等二进制组件的来源、哈希和授权记录
+- docs/homeassistant.md：可选安装的 Home Assistant Core、Tuya 红外/射频遥控和 HomeKit
 - sources.lock：源码 commit/tag 锁定
 - configs/hardware-matrix.yaml：板级能力矩阵
 

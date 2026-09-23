@@ -62,24 +62,27 @@ class Backend:
 
     def call(self, method, **params):
         request = json.dumps({"method": method, "params": params}) + "\n"
+        connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            connection = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-            connection.settimeout(self.timeout)
-            connection.connect(self.socket_path)
-        except OSError as error:
-            raise BackendError(
-                "the setup service is not running (%s)" % error.strerror
-            )
-        try:
-            connection.sendall(request.encode("utf-8"))
-            data = b""
-            while b"\n" not in data:
-                chunk = connection.recv(65536)
-                if not chunk:
-                    break
-                data += chunk
-        except OSError as error:
-            raise BackendError("the setup service stopped answering (%s)" % error)
+            try:
+                connection.settimeout(self.timeout)
+                connection.connect(self.socket_path)
+            except OSError as error:
+                raise BackendError(
+                    "the setup service is not running (%s)" % error.strerror
+                ) from error
+            try:
+                connection.sendall(request.encode("utf-8"))
+                data = b""
+                while b"\n" not in data:
+                    chunk = connection.recv(65536)
+                    if not chunk:
+                        break
+                    data += chunk
+            except OSError as error:
+                raise BackendError(
+                    "the setup service stopped answering (%s)" % error
+                ) from error
         finally:
             connection.close()
         line = data.split(b"\n", 1)[0]

@@ -1,0 +1,120 @@
+[Unit]
+Description=jh7110 Home Assistant Core
+Documentation=https://github.com/louis16s/starfive_jh7110/blob/main/docs/homeassistant.md
+# Home Assistant is an optional component.  The image ships without it, this
+# unit is disabled by the preset, and the board administrator turns both on
+# with `jh7110-ha install`.  Nothing in the boot path may depend on it: the
+# desktop, the first-run setup and the network all come up whether or not this
+# ever starts.
+After=jh7110-prepare.service
+
+# The guard that makes the unit safe to leave installed on a board that never
+# ran the installer.  `current` is a symlink the installer creates, so a board
+# with no Home Assistant fails this condition and the unit is skipped rather
+# than started into a missing interpreter.  It also fails when the symlink is
+# dangling, which is exactly what a half-removed release looks like.
+ConditionPathExists=/opt/homeassistant/current
+
+[Service]
+Type=simple
+# The interpreter is reached through the `current` symlink on purpose: an
+# upgrade builds a new release directory and repoints the symlink, while this
+# ExecStart never changes.  The venv's own shebang is an absolute path inside
+# the release directory, so it keeps pointing at the interpreter that release
+# was built against even after the symlink moves.
+ExecStart=/opt/homeassistant/current/bin/hass --config /var/lib/homeassistant
+
+User=homeassistant
+Group=homeassistant
+# Home Assistant writes its configuration, its SQLite recorder database and
+# its custom components into the config directory, and nothing outside it.
+# The StateDirectory line is what creates that directory with the right owner
+# before the interpreter starts; without it the first run has nowhere to write.
+StateDirectory=homeassistant
+StateDirectoryMode=0750
+
+StandardInput=null
+StandardOutput=journal
+StandardError=journal
+KillMode=mixed
+# Home Assistant shuts its integrations down in order and flushes the recorder
+# database on SIGTERM.  A short timeout would truncate that flush and leave the
+# database needing recovery on the next start, so the stop is allowed to take
+# its time while a start that never becomes ready is still bounded.
+TimeoutStartSec=300
+TimeoutStopSec=120
+
+# Home Assistant installs the requirements of an integration the first time
+# that integration is set up, and it does that by running `uv pip install` into
+# the environment it is running from.  uv does not read pip's configuration
+# file - it takes its indexes from the environment - so without the line below
+# those installs go to pypi.org, which is the one index this board cannot reach
+# in reasonable time.  Measured here: `home-assistant-frontend` is a 302 MiB
+# wheel, and through the mirror it installs in 30 seconds where over pypi.org it
+# had not finished after three minutes and still going.  The cost is not a slow
+# start, either, because the frontend is what the HTTP component waits on: the
+# service sits with 8123 bound but not listening, which looks like an installed
+# board that serves nothing.
+#
+# There is deliberately no second index here, and that is the opposite of what
+# the installer does.  The riscv64 index the installer relies on publishes each
+# file on github.com, a different host from the index, and one this board cannot
+# open a connection to at all.  For an install that is a reason to raise pip's
+# timeouts; for these installs it is simply a trap, because uv finds a riscv64
+# wheel there, prefers it, and then cannot fetch it - three retries over eighty
+# seconds, then a failure, where the mirror alone would have built the package
+# from its source.  A real board lost `cached-ipaddress`, `cffi` and `numpy`
+# that way, each one ending on a github.com URL, while the packages that only
+# the mirror had installed without complaint.
+#
+# What it costs is a local build of anything compiled: `cffi` is minutes and
+# `numpy` is a long one.  What it buys is that the install finishes.
+#
+# The wheelhouse is the installer's, kept for exactly this: a retry of
+# `jh7110-ha install` reads the wheels it already built rather than building
+# them again, and these installs read the same directory for the same reason.
+# Nothing compiled here is built twice.  It is also the answer to "where do I
+# put a wheel I fetched myself" - drop it in and it is found, with no unit edit
+# and no index to trust.  A wheel is only preferred when it satisfies the
+# version Home Assistant asked for, so an unrelated wheel in there is inert.
+Environment=UV_DEFAULT_INDEX=https://pypi.tuna.tsinghua.edu.cn/simple
+Environment=UV_FIND_LINKS=/opt/homeassistant/wheelhouse
+
+# The hardening that cannot get in the way of what this has to do.  Home
+# Assistant is a long-running network daemon that reads hardware state and
+# talks to devices on the LAN, so it needs the network, /proc and /sys intact.
+#
+# PrivateDevices is deliberately not used: a Zigbee stick, an IR blaster or a
+# serial adapter plugged into this board has to appear inside the namespace,
+# and a private /dev would be the one thing that hides it.  MemoryDenyWrite-
+# Execute is not used either - several dependencies (numpy, pillow, the
+# cryptography Rust extension) load native objects, and a policy that refuses
+# them turns a working install into an import error at start.
+NoNewPrivileges=yes
+# The DHCP discovery component captures LAN packets through libpcap.  An
+# unprivileged process needs CAP_NET_RAW for that socket; grant only that
+# capability so discovery works without giving the service network admin.
+CapabilityBoundingSet=CAP_NET_RAW
+AmbientCapabilities=CAP_NET_RAW
+PrivateTmp=yes
+ProtectControlGroups=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectSystem=strict
+ProtectHome=yes
+# Two paths, for two different reasons.  The config directory is where Home
+# Assistant keeps everything the administrator owns.  The releases directory is
+# where it installs the requirements of an integration when that integration is
+# first set up - `uv pip install` into the environment that is running, which
+# lives there - and ProtectSystem=strict covers that directory as well, so
+# without this line every such install dies with `Read-only file system` and
+# core initialization aborts into recovery mode.  The installer hands each
+# release to the service account; this line is only what lets the mount be
+# written to at all, and ownership is still what decides where.
+ReadWritePaths=/var/lib/homeassistant /opt/homeassistant/releases
+RestrictSUIDSGID=yes
+RestrictRealtime=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,653 @@
+#!/usr/bin/env bash
+# jh7110-ha - install and manage an optional Home Assistant Core.
+#
+# Home Assistant is the one part of this image that is deliberately not in it.
+# It is a large, fast-moving Python application that needs an interpreter newer
+# than the one Debian ships and a compiler to build the packages that have no
+# riscv64 wheel; installing it on every board whether or not anyone wants it
+# would grow the image and the attack surface for nothing.  This command is the
+# opt-in: the image ships disabled, and `jh7110-ha install` is what turns it on.
+#
+# The design rules it follows, all of them for the same reason - a board whose
+# only storage is the card it booted from must never be left in a state where
+# neither the old nor the new version works:
+#
+#   * an upgrade builds a new release directory, it never writes into the one
+#     that is currently running
+#   * the switch between them is one rename of one symlink, so the service is
+#     either on the old interpreter or on the new one and never in between
+#   * the configuration directory is never touched by an install
+#   * removing a release refuses to remove the one that is running or the last
+#     one that is left
+set -Eeuo pipefail
+export LC_ALL=C
+
+: "${JH7110_LIB:=/usr/lib/jh7110}"
+# shellcheck source=/usr/lib/jh7110/homeassistant.sh
+source "$JH7110_LIB/homeassistant.sh"
+
+readonly HA_DOCS_URL=https://github.com/louis16s/starfive_jh7110/blob/main/docs/homeassistant.md
+readonly HA_WEB_PORT=8123
+
+die() {
+    printf 'jh7110-ha: %s\n' "$*" >&2
+    exit 1
+}
+
+require_root() {
+    [[ "$(id -u)" -eq 0 ]] || die "must run as root (try: sudo jh7110-ha $1)"
+}
+
+require_command() {
+    command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installed"
+}
+
+usage() {
+    cat <<'USAGE'
+usage: jh7110-ha <command> [argument]
+
+  install [VERSION]         Install Home Assistant Core, or switch to a
+                            different version.  With no version, the newest
+                            release pip offers for this interpreter is used.
+  install-tuya-local [REF]  Install or update the tuya-local custom
+                            integration.  REF is a git tag or commit; with no
+                            argument the newest tag is used.
+  status                    Show the installed version, the service state and
+                            where the configuration lives.
+  logs [-f] [-n LINES]      Show the service log.  -f follows it.
+  start | stop | restart    Control the Home Assistant service.
+  rollback [VERSION]        Switch back to the release that was running before
+                            the current one, or to a named release.
+  releases                  List the installed releases.
+  remove VERSION            Delete one installed release.
+  config                    Print the configuration directory.
+  doctor                    Check the installation for common problems.
+  help                      Show this message.
+
+Full documentation: https://github.com/louis16s/starfive_jh7110
+USAGE
+}
+
+systemctl_do() {
+    systemctl "$@" || die "systemctl $* failed"
+}
+
+# ---------------------------------------------------------------- install ---
+
+# Bring up a release and make it the one the service runs.
+#
+# The order matters.  The release is built first and the symlink is moved only
+# once it is complete, so a build that fails half way leaves the board running
+# exactly what it was running before.  The service is enabled after the symlink
+# exists because the unit's ConditionPathExists would otherwise skip the start
+# and report a success that did not happen.
+activate_release() {
+    local version=$1 previous
+    previous=$(jh7110_ha_current_version) || previous=''
+
+    if [[ "$previous" == "$version" ]]; then
+        jh7110_ha_log "release $version is already current"
+    elif ! jh7110_ha_switch_current "$version"; then
+        die "could not switch to release $version"
+    fi
+
+    if [[ -n "$previous" && "$previous" != "$version" ]]; then
+        jh7110_ha_state_set HA_PREVIOUS "$previous"
+    fi
+    jh7110_ha_state_set HA_VERSION "$version"
+
+    systemctl_do daemon-reload
+    systemctl_do enable "$JH7110_HA_SERVICE"
+    systemctl_do restart "$JH7110_HA_SERVICE"
+
+    jh7110_ha_log "Home Assistant $version is starting"
+    printf 'Home Assistant %s is installed and starting.\n' "$version"
+    printf 'Open http://%s:%s/ once it has finished starting (about a minute).\n' \
+        "$(hostname)" "$HA_WEB_PORT"
+    printf 'If the address does not answer, run: jh7110-ha logs\n'
+}
+
+cmd_install() {
+    require_root install
+    require_command systemctl
+    require_command useradd
+    require_command curl
+
+    # A version that was typed is checked before anything is downloaded, so a
+    # typo costs an error message and nothing else.  "The newest one" cannot be
+    # checked that way: the answer is whatever pip offers for this board's
+    # interpreter, so the interpreter has to exist before the question can be
+    # asked at all.  On a board that has never installed Home Assistant that
+    # means the interpreter is installed first - which is what every install
+    # does anyway - rather than failing because there is nobody to ask.
+    local requested=${1:-} version
+    if [[ -n "$requested" ]]; then
+        version=$(jh7110_ha_resolve_requested "$requested") || die \
+            "not a Home Assistant version: $requested"
+        jh7110_ha_ensure_python || die "could not provide CPython $JH7110_HA_PYTHON_VERSION"
+    else
+        jh7110_ha_ensure_python || die "could not provide CPython $JH7110_HA_PYTHON_VERSION"
+        version=$(jh7110_ha_resolve_version) || die \
+            "could not work out which version to install; pass one explicitly: jh7110-ha install 2026.9.2"
+    fi
+    jh7110_ha_log "target version: $version"
+
+    jh7110_ha_ensure_user || die "could not create the $JH7110_HA_USER account"
+    jh7110_ha_ensure_config_dir || die "could not prepare $JH7110_HA_CONFIG"
+
+    jh7110_ha_create_release "$version" || die "could not build release $version"
+
+    # Home Assistant installs integration requirements into its active
+    # virtualenv.  create_release hands the completed environment to the
+    # service account, and changing it back here makes first boot fail when
+    # the core tries to install one of those requirements.
+    chmod 0755 "$JH7110_HA_PREFIX" || true
+
+    activate_release "$version"
+}
+
+# ------------------------------------------------------------- tuya-local ---
+
+# The integration goes into the config directory, not into the release, so it
+# survives an upgrade the same way the rest of the configuration does.
+tuya_local_dir() {
+    printf '%s/custom_components/tuya_local' "$JH7110_HA_CONFIG"
+}
+
+# `owner/name`, for the two GitHub endpoints that are not git.  A repository
+# somewhere other than github.com has no such pair, and the fallback says so
+# rather than building a URL that cannot exist.
+tuya_local_slug() {
+    local slug=${JH7110_HA_TUYA_REPO#https://github.com/}
+    [[ "$slug" != "$JH7110_HA_TUYA_REPO" && "$slug" == */* ]] || return 1
+    printf '%s' "${slug%.git}"
+}
+
+# The newest of a list of tags, one per line.
+#
+# Version order, not the order they arrived in: these tags are dates, and a
+# plain sort puts 2026.10.0 before 2026.9.1.  `tail` reads the whole list, so
+# whatever produced it is never left writing into a closed pipe - under
+# `set -o pipefail` a producer killed by SIGPIPE is reported as a failed
+# command, which is how this board rejected the interpreter archive.
+tuya_local_newest() {
+    sort -V | tail -n 1
+}
+
+# The newest tag, resolved from the remote rather than guessed.  Tags are what
+# this installs; a branch would mean two boards installed a month apart run
+# different code under the same recorded version.
+tuya_local_latest_ref_git() {
+    command -v git >/dev/null 2>&1 || return 1
+    local ref
+    ref=$(git ls-remote --tags --refs "$JH7110_HA_TUYA_REPO" 2>/dev/null \
+        | sed 's#.*refs/tags/##' | tuya_local_newest) || return 1
+    [[ -n "$ref" ]] || return 1
+    printf '%s' "$ref"
+}
+
+# The newest tag, from the API instead.
+#
+# Every page is read.  The endpoint does not document an order, and taking the
+# first page would silently install whichever hundred tags that page happened
+# to hold - an old release presented as the current one, which is precisely the
+# failure the version sort above exists to prevent.
+tuya_local_latest_ref_api() {
+    local slug body found ref names='' page=1
+    slug=$(tuya_local_slug) || return 1
+    while :; do
+        if [[ $page -gt 50 ]]; then
+            jh7110_ha_log "the tag list did not end after 50 pages; not guessing at the newest"
+            return 1
+        fi
+        body=$(curl --fail --silent --show-error --location --max-time 60 \
+            "https://api.github.com/repos/$slug/tags?per_page=100&page=$page") || return 1
+        found=$(printf '%s\n' "$body" | sed -n 's/.*"name": *"\([^"]*\)".*/\1/p')
+        [[ -n "$found" ]] || break
+        names+="$found"$'\n'
+        # A short page is the last one.  Anything else would have this asking
+        # for a page that is not there.
+        [[ "$(printf '%s\n' "$found" | wc -l)" -eq 100 ]] || break
+        page=$((page + 1))
+    done
+    [[ -n "$names" ]] || return 1
+    ref=$(printf '%s' "$names" | tuya_local_newest) || return 1
+    [[ -n "$ref" ]] || return 1
+    printf '%s' "$ref"
+}
+
+# Asked of git first and of the API second.
+#
+# Both answer on this board - git in a few seconds, the API in under one - so
+# this is a preference rather than a workaround, and git is the one asked first
+# because it answers with the tag names themselves rather than a document to
+# parse.  Either answer is a tag that exists on the remote, and neither is a
+# guess.
+tuya_local_latest_ref() {
+    local ref
+    if ref=$(tuya_local_latest_ref_git) && [[ -n "$ref" ]]; then
+        printf '%s' "$ref"
+        return 0
+    fi
+    ref=$(tuya_local_latest_ref_api) || return 1
+    [[ -n "$ref" ]] || return 1
+    printf '%s' "$ref"
+}
+
+# Fetch one tag into a directory, by git.  Prints the commit it landed on.
+#
+# A shallow fetch of one tag, so the checkout carries the commit that was asked
+# for and nothing that came after it.
+tuya_local_fetch_git() {
+    local ref=$1 dir=$2
+    command -v git >/dev/null 2>&1 || return 1
+    git init --quiet "$dir" || return 1
+    git -C "$dir" remote add origin "$JH7110_HA_TUYA_REPO" || return 1
+    git -C "$dir" fetch --quiet --depth 1 origin "refs/tags/$ref" || return 1
+    git -C "$dir" checkout --quiet FETCH_HEAD || return 1
+    git -C "$dir" rev-parse HEAD
+}
+
+# Fetch one tag into a directory, as a tarball.  Prints the commit it is from.
+#
+# For a GitHub that git cannot talk to but HTTPS can.  Insurance rather than the
+# path this board takes - `git ls-remote` against github answers here in a few
+# seconds, and that is what resolves the tag - but the git transport is the one
+# with no retry of its own, and this board's link to github is slow and drops
+# connections often enough that a fetch that cannot be retried is worth having
+# an alternative to.  The API and codeload are plain HTTPS over the same link
+# and are answered throughout.  Nothing is fetched that is not pinned to a tag,
+# and the archive is unpacked whole before the integration is looked for inside
+# it.
+tuya_local_fetch_tarball() {
+    local ref=$1 dir=$2 slug archive="$2.tar.gz"
+    slug=$(tuya_local_slug) || return 1
+    curl --fail --silent --show-error --location --max-time 600 \
+        --output "$archive" \
+        "https://codeload.github.com/$slug/tar.gz/refs/tags/$ref" || {
+        rm -f -- "$archive"
+        return 1
+    }
+    install -d -m 0755 "$dir" || return 1
+    # codeload wraps the tree in a single `name-tag/` directory; removing it
+    # leaves the repository itself, which is the shape the git path produces
+    # and the shape everything after this expects.
+    if ! tar -xzf "$archive" -C "$dir" --strip-components=1; then
+        rm -f -- "$archive"
+        return 1
+    fi
+    rm -f -- "$archive"
+    # The commit the tag points at, for the state file.  It is provenance
+    # rather than the tree, so a failure here is not a failed install.
+    curl --fail --silent --show-error --location --max-time 60 \
+        "https://api.github.com/repos/$slug/commits/$ref" 2>/dev/null \
+        | sed -n 's/^ *"sha": *"\([^"]*\)".*/\1/p' | sed -n '1p'
+    return 0
+}
+
+# Fetch one tag by whichever way reaches github from here.  Prints the commit.
+tuya_local_fetch() {
+    local ref=$1 dir=$2 commit=''
+    if command -v git >/dev/null 2>&1; then
+        if commit=$(tuya_local_fetch_git "$ref" "$dir" 2>/dev/null) && [[ -n "$commit" ]]; then
+            printf '%s' "$commit"
+            return 0
+        fi
+        rm -rf -- "$dir"
+        jh7110_ha_log "git could not fetch $ref; trying the GitHub API and codeload instead"
+    fi
+    commit=$(tuya_local_fetch_tarball "$ref" "$dir") || return 1
+    printf '%s' "$commit"
+}
+
+cmd_install_tuya_local() {
+    require_root install-tuya-local
+
+    local ref=${1:-$JH7110_HA_TUYA_REF} target commit workdir staging backup
+    if [[ -z "$ref" ]]; then
+        jh7110_ha_log "resolving the newest tuya-local tag"
+        ref=$(tuya_local_latest_ref) || die \
+            "could not reach $JH7110_HA_TUYA_REPO; pass a tag explicitly: jh7110-ha install-tuya-local 2026.9.1"
+    fi
+
+    workdir=$(mktemp -d) || die "could not create a temporary directory"
+    # EXIT also runs through die(), which calls exit rather than returning from
+    # this function; RETURN alone leaked the checkout on every error path.
+    # Keep the paths in globals because Bash drops function-local variables
+    # before it evaluates the EXIT trap.
+    JH7110_HA_TUYA_WORKDIR=$workdir
+    JH7110_HA_TUYA_STAGING=''
+    trap 'rm -rf -- "$JH7110_HA_TUYA_WORKDIR" "$JH7110_HA_TUYA_STAGING"' EXIT
+
+    jh7110_ha_log "fetching tuya-local $ref"
+    commit=$(tuya_local_fetch "$ref" "$workdir/tuya-local") \
+        || die "could not fetch tuya-local $ref"
+
+    target="$workdir/tuya-local/custom_components/tuya_local"
+    [[ -d "$target" ]] || die "tag $ref does not contain custom_components/tuya_local"
+
+    # Build the replacement on the same filesystem, then preserve the current
+    # integration until the replacement is in place.  Directory rename cannot
+    # atomically replace a non-empty directory, so keep a backup and restore it
+    # if the second rename fails.
+    install -d -o "$JH7110_HA_USER" -g "$JH7110_HA_USER" -m 0750 \
+        "$JH7110_HA_CONFIG/custom_components" || die "could not prepare custom_components"
+    staging="$JH7110_HA_CONFIG/custom_components/.tuya_local.new.$$"
+    JH7110_HA_TUYA_STAGING=$staging
+    backup="$JH7110_HA_CONFIG/custom_components/.tuya_local.old.$$"
+    rm -rf -- "$staging"
+    rm -rf -- "$backup"
+    cp -a "$target" "$staging" || die "could not stage the integration"
+    chown -R "$JH7110_HA_USER:$JH7110_HA_USER" "$staging" || die "could not set integration ownership"
+    find "$staging" -type d -exec chmod 0750 {} + || true
+    find "$staging" -type f -exec chmod 0640 {} + || true
+    if [[ -e "$(tuya_local_dir)" || -L "$(tuya_local_dir)" ]]; then
+        mv -- "$(tuya_local_dir)" "$backup" || die "could not preserve the installed integration"
+    fi
+    if ! mv -- "$staging" "$(tuya_local_dir)"; then
+        if [[ -e "$backup" || -L "$backup" ]]; then
+            mv -- "$backup" "$(tuya_local_dir)" || \
+                die "could not install the integration or restore its previous version"
+        fi
+        die "could not install the integration"
+    fi
+    rm -rf -- "$backup"
+
+    jh7110_ha_state_set HA_TUYA_LOCAL_REF "$ref"
+    # Record the commit only when it was resolved; otherwise clear any old
+    # value so the state file cannot attribute the previous tree to this one.
+    if [[ -n "$commit" ]]; then
+        jh7110_ha_state_set HA_TUYA_LOCAL_COMMIT "$commit"
+    else
+        # Do not leave the prior install's commit attached to this new tree.
+        jh7110_ha_state_set HA_TUYA_LOCAL_COMMIT ''
+    fi
+
+    systemctl_do restart "$JH7110_HA_SERVICE" 2>/dev/null || true
+    if [[ -n "$commit" ]]; then
+        printf 'tuya-local %s installed (%s).\n' "$ref" "${commit:0:12}"
+    else
+        printf 'tuya-local %s installed.\n' "$ref"
+    fi
+    printf 'Add the integration under Settings > Devices & Services, then follow\n'
+    printf 'the pairing steps in %s\n' "$HA_DOCS_URL"
+}
+
+# ----------------------------------------------------------------- status ---
+
+cmd_status() {
+    local version='' state commit
+    version=$(jh7110_ha_current_version) || version=''
+
+    printf 'Home Assistant Core\n'
+    if [[ -n "$version" ]]; then
+        printf '  version       : %s\n' "$version"
+    else
+        printf '  version       : not installed\n'
+    fi
+    printf '  prefix        : %s\n' "$JH7110_HA_PREFIX"
+    printf '  configuration : %s\n' "$JH7110_HA_CONFIG"
+
+    if jh7110_ha_python_ready; then
+        printf '  interpreter   : %s (%s)\n' "$(jh7110_ha_python_bin)" "$JH7110_HA_PYTHON_VERSION"
+    else
+        printf '  interpreter   : not installed yet (%s)\n' "$JH7110_HA_PYTHON_VERSION"
+    fi
+
+    state=$(jh7110_ha_state_get HA_TUYA_LOCAL_REF) || state=''
+    printf '  tuya-local    : %s\n' "${state:-not installed}"
+    if [[ -n "$state" ]]; then
+        commit=$(jh7110_ha_state_get HA_TUYA_LOCAL_COMMIT) || commit=''
+        if [[ -n "$commit" ]]; then
+            printf '  tuya-local commit: %s\n' "${commit:0:12}"
+        else
+            printf '  tuya-local commit: unavailable\n'
+        fi
+    fi
+
+    if command -v systemctl >/dev/null 2>&1; then
+        printf '  service       : %s\n' "$(systemctl is-active "$JH7110_HA_SERVICE" 2>/dev/null || true)"
+        printf '  enabled       : %s\n' "$(systemctl is-enabled "$JH7110_HA_SERVICE" 2>/dev/null || true)"
+    fi
+
+    if [[ -n "$version" ]]; then
+        printf '  web interface : http://%s:%s/\n' "$(hostname)" "$HA_WEB_PORT"
+    fi
+
+    printf '\nReleases\n'
+    _print_releases
+}
+
+_print_releases() {
+    local current version marker
+    current=$(jh7110_ha_current_version) || current=''
+    local any=0
+    while IFS= read -r version; do
+        [[ -n "$version" ]] || continue
+        any=1
+        marker=' '
+        [[ "$version" == "$current" ]] && marker='*'
+        printf '  %s %s\n' "$marker" "$version"
+    done < <(jh7110_ha_list_releases)
+    if [[ "$any" -eq 0 ]]; then
+        printf '  (none)\n'
+    fi
+}
+
+# ------------------------------------------------------------------- logs ---
+
+cmd_logs() {
+    require_command journalctl
+    local follow=0 lines=100
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -f|--follow) follow=1; shift ;;
+            -n) lines=${2:-100}; shift 2 ;;
+            *) die "unknown option for logs: $1" ;;
+        esac
+    done
+    if [[ "$follow" -eq 1 ]]; then
+        exec journalctl -u "$JH7110_HA_SERVICE" -n "$lines" -f
+    fi
+    journalctl -u "$JH7110_HA_SERVICE" -n "$lines" --no-pager
+}
+
+# --------------------------------------------------------------- lifecycle ---
+
+cmd_service() {
+    require_root "$1"
+    require_command systemctl
+    systemctl_do "$1" "$JH7110_HA_SERVICE"
+    sleep 1
+    printf '%s: %s\n' "$JH7110_HA_SERVICE" \
+        "$(systemctl is-active "$JH7110_HA_SERVICE" 2>/dev/null || true)"
+}
+
+# --------------------------------------------------------------- rollback ---
+
+# Switch to a release that is already on the board, without building anything.
+# The named release has to exist: "roll back" that silently installed something
+# new would be the opposite of what the command promises.
+cmd_rollback() {
+    require_root rollback
+    local target=${1:-} current previous
+
+    current=$(jh7110_ha_current_version) || current=''
+    if [[ -z "$target" ]]; then
+        previous=$(jh7110_ha_state_get HA_PREVIOUS) || previous=''
+        if [[ -z "$previous" ]]; then
+            # No recorded history means the install predates the state file or
+            # only one release was ever built.  Falling back to the newest other
+            # release is still a rollback, and saying which one it picked is
+            # what keeps it from looking like a version the user chose.
+            previous=$(jh7110_ha_list_releases \
+                | sort -V \
+                | grep -Fvx -- "$current" \
+                | tail -n 1) || true
+            [[ -n "$previous" ]] || die "there is no other release to roll back to"
+            jh7110_ha_log "no recorded previous release; using $previous"
+        fi
+        target="$previous"
+    fi
+
+    jh7110_ha_release_exists "$target" || die "release $target is not installed"
+    [[ "$target" != "$current" ]] || die "$target is already the running release"
+
+    jh7110_ha_switch_current "$target" || die "could not switch to release $target"
+    jh7110_ha_state_set HA_VERSION "$target"
+    [[ -n "$current" ]] && jh7110_ha_state_set HA_PREVIOUS "$current"
+
+    systemctl_do restart "$JH7110_HA_SERVICE"
+    printf 'Rolled back to Home Assistant %s.\n' "$target"
+    [[ -n "$current" ]] && printf '    (forward again with: sudo jh7110-ha install %s)\n' "$current"
+}
+
+cmd_releases() {
+    _print_releases
+}
+
+# Deleting the running release, or the last one, would leave the service with
+# nothing to start.  Both are refused rather than warned about, because the
+# command is the only thing standing between a mistake and a board that has to
+# download and rebuild everything.
+cmd_remove() {
+    require_root remove
+    local target=${1:-}
+    [[ -n "$target" ]] || die "usage: jh7110-ha remove VERSION"
+    jh7110_ha_release_exists "$target" || die "release $target is not installed"
+
+    local current count
+    current=$(jh7110_ha_current_version) || current=''
+    [[ "$target" != "$current" ]] || die \
+        "release $target is running; roll back to another release first"
+
+    count=$(jh7110_ha_list_releases | grep -c . || true)
+    [[ "$count" -gt 1 ]] || die "refusing to remove the last installed release"
+
+    jh7110_ha_log "removing release $target"
+    rm -rf -- "$(jh7110_ha_release_dir "$target")" || die "could not remove release $target"
+    printf 'Removed Home Assistant %s.\n' "$target"
+    printf 'The wheelhouse and the configuration directory were not touched.\n'
+}
+
+cmd_config() {
+    if [[ ! -d "$JH7110_HA_CONFIG" ]]; then
+        die "$JH7110_HA_CONFIG does not exist; run: sudo jh7110-ha install"
+    fi
+    printf '%s\n' "$JH7110_HA_CONFIG"
+    if [[ $# -gt 0 && "$1" == --edit ]]; then
+        require_root config
+        "${EDITOR:-nano}" "$JH7110_HA_CONFIG/configuration.yaml"
+    fi
+}
+
+# ----------------------------------------------------------------- doctor ---
+
+# The checks are the ones that turn a confusing symptom into a named cause:
+# every one of them corresponds to a way an install has actually failed, and
+# none of them changes anything.
+cmd_doctor() {
+    local problems=0 version
+
+    version=$(jh7110_ha_current_version) || version=''
+
+    if jh7110_ha_python_ready; then
+        printf 'OK    CPython %s is installed at %s\n' \
+            "$JH7110_HA_PYTHON_VERSION" "$(jh7110_ha_python_prefix)"
+    else
+        printf 'FAIL  CPython %s is not usable; run: sudo jh7110-ha install\n' "$JH7110_HA_PYTHON_VERSION"
+        problems=$((problems + 1))
+    fi
+
+    # Which of the two ways the interpreter gets here is a real decision - a
+    # build someone else made, trusted through a pinned checksum, or one
+    # compiled on the board - and it is the first thing worth knowing when the
+    # download is what will not work.  The URL itself is not printed: it is
+    # long enough to wrap on a serial console, and the install log names it
+    # when it matters.
+    if [[ -n "$JH7110_HA_PYTHON_PREBUILT_URL" ]]; then
+        printf 'INFO  the interpreter is downloaded and checked against a pinned sha256\n'
+    else
+        printf 'INFO  the prebuilt interpreter is off; CPython is compiled here\n'
+    fi
+
+    if [[ -n "$version" ]]; then
+        printf 'OK    release %s is current\n' "$version"
+    else
+        printf 'FAIL  no release is current; run: sudo jh7110-ha install\n'
+        problems=$((problems + 1))
+    fi
+
+    if [[ -r "$JH7110_HA_CONFIG/configuration.yaml" ]]; then
+        printf 'OK    %s/configuration.yaml is readable\n' "$JH7110_HA_CONFIG"
+    else
+        printf 'FAIL  %s/configuration.yaml is missing\n' "$JH7110_HA_CONFIG"
+        problems=$((problems + 1))
+    fi
+
+    if getent passwd "$JH7110_HA_USER" >/dev/null 2>&1; then
+        printf 'OK    the %s account exists\n' "$JH7110_HA_USER"
+    else
+        printf 'FAIL  the %s account does not exist\n' "$JH7110_HA_USER"
+        problems=$((problems + 1))
+    fi
+
+    # Not a problem either way, but it is the first thing to look at when an
+    # install cannot reach a package: with the second index off, everything
+    # without a riscv64 wheel is compiled here and Rust is needed for it.
+    if [[ -n "$JH7110_HA_PIP_EXTRA_INDEX" ]]; then
+        printf 'INFO  packages come from %s and from %s\n' \
+            "$JH7110_HA_PIP_INDEX" "$JH7110_HA_PIP_EXTRA_INDEX"
+    else
+        printf 'INFO  the second index is off; packages without a riscv64 wheel are built here\n'
+    fi
+
+    # The unit is what fails in the least obvious way when it is wrong: it is
+    # skipped, not failed, so the service looks stopped and the journal has
+    # nothing to say about why.
+    if command -v systemctl >/dev/null 2>&1; then
+        if systemctl cat "$JH7110_HA_SERVICE" >/dev/null 2>&1; then
+            printf 'OK    %s is installed\n' "$JH7110_HA_SERVICE"
+        else
+            printf 'FAIL  %s is not installed\n' "$JH7110_HA_SERVICE"
+            problems=$((problems + 1))
+        fi
+    fi
+
+    local free_mib
+    free_mib=$(df -Pm "$JH7110_HA_PREFIX" 2>/dev/null | awk 'NR==2 {print $4}') || free_mib=''
+    if [[ -n "$free_mib" ]] && [[ "$free_mib" -lt 2048 ]]; then
+        printf 'WARN  only %s MiB free under %s; an upgrade needs room for a second release\n' \
+            "$free_mib" "$JH7110_HA_PREFIX"
+    elif [[ -n "$free_mib" ]]; then
+        printf 'OK    %s MiB free under %s\n' "$free_mib" "$JH7110_HA_PREFIX"
+    fi
+
+    printf '\n'
+    if [[ "$problems" -eq 0 ]]; then
+        printf 'No problems found.\n'
+        return 0
+    fi
+    printf '%s problem(s) found.\n' "$problems"
+    return 1
+}
+
+# ------------------------------------------------------------------ main ---
+
+command=${1:-help}
+shift || true
+
+case "$command" in
+    install|upgrade)       cmd_install "$@" ;;
+    install-tuya-local)    cmd_install_tuya_local "$@" ;;
+    status)                cmd_status "$@" ;;
+    logs)                  cmd_logs "$@" ;;
+    start|stop|restart)    cmd_service "$command" ;;
+    rollback)              cmd_rollback "$@" ;;
+    releases)              cmd_releases "$@" ;;
+    remove|uninstall)      cmd_remove "$@" ;;
+    config)                cmd_config "$@" ;;
+    doctor)                cmd_doctor "$@" ;;
+    help|-h|--help)        usage ;;
+    *)                     usage >&2; die "unknown command: $command" ;;
+esac

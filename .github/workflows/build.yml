@@ -264,10 +264,12 @@ jobs:
             board/*/profile.conf build.sh packages/gpu/postinst packages/gpu/initramfs-hook \
             scripts/*.sh scripts/lib/*.sh \
             rootfs/overlay/usr/bin/jh7110-diagnostics \
+            rootfs/overlay/usr/bin/jh7110-ha \
             rootfs/overlay/usr/bin/jh7110-info \
             rootfs/overlay/usr/bin/jh7110-test-graphics \
             rootfs/overlay/usr/bin/jh7110-welcome \
             rootfs/overlay/usr/lib/jh7110/common.sh \
+            rootfs/overlay/usr/lib/jh7110/homeassistant.sh \
             rootfs/overlay/usr/libexec/jh7110-account \
             rootfs/overlay/usr/libexec/jh7110-console-setup \
             rootfs/overlay/usr/libexec/jh7110-greeter \

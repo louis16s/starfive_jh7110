@@ -87,6 +87,11 @@ window, .oobe-root { background-color: #f6f9fa; }
 .oobe-badge.warn { background-color: #fdf0d5; color: #8a5b00; }
 .oobe-badge.bad { background-color: #fbe1e0; color: #b3261e; }
 .oobe-card { background-color: #ffffff; border: 1px solid #e3eaed; border-radius: 8px; padding: 16px; }
+.oobe-form-card { background-color: #ffffff; border: 1px solid #dce8e9; border-radius: 12px; padding: 20px; }
+.oobe-section-title { font-size: 12pt; font-weight: bold; color: #17323a; }
+.oobe-password-checks { background-color: #f3f7f7; border-radius: 8px; padding: 10px 12px; }
+.oobe-password-check { font-size: 10pt; }
+entry:focus { border-color: #128a86; }
 
 button { padding: 7px 16px; }
 button.suggested-action { background-image: none; background-color: #128a86; color: #ffffff; border: none; text-shadow: none; }
@@ -469,7 +474,7 @@ class Wizard:
 
         steps = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         for text in (
-            "1. 网络：可选，有线或无线都可以，也可以稍后再连接",
+            "1. 网络：插上网线即可自动配置；也可连接 Wi-Fi，或稍后设置",
             "2. 设备名称：默认值来自主板，可以修改",
             "3. 用户账户：创建一个属于你的管理员账户（root 保持锁定）",
             "4. 区域设置：语言、时区、键盘布局",
@@ -560,12 +565,30 @@ class Wizard:
     def page_network(self):
         box = self.page_box(
             "网络连接",
-            "网络不是必须的：跳过这一步，系统一样可以完成设置并进入桌面。",
+            "插入网线即可自动获取网络配置（DHCP），无需输入密码；也可以连接 Wi-Fi。",
         )
+
+        wired_card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=5)
+        wired_card.get_style_context().add_class("oobe-card")
+        wired_title = Gtk.Label(label="有线网络 · 推荐", xalign=0)
+        wired_title.get_style_context().add_class("oobe-h2")
+        wired_card.pack_start(wired_title, False, False, 0)
+        wired_card.pack_start(
+            self.text_label(
+                "把网线接到路由器或交换机，系统会自动通过 DHCP 获取地址。"
+                "如果刚插上线，请点“刷新状态”。",
+                "oobe-hint",
+            ),
+            False,
+            False,
+            0,
+        )
+        box.pack_start(wired_card, False, False, 0)
+
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.network_status = self.text_label("正在检查网络…", "oobe-hint")
         controls.pack_start(self.network_status, True, True, 0)
-        refresh = Gtk.Button(label="刷新")
+        refresh = Gtk.Button(label="刷新状态")
         refresh.connect("clicked", lambda _button: self.refresh_network())
         controls.pack_start(refresh, False, False, 0)
         box.pack_start(controls, False, False, 0)
@@ -608,7 +631,7 @@ class Wizard:
             return
         devices, wired, networks = result
         if wired:
-            self.network_status.set_text("已通过有线网络连接")
+            self.network_status.set_text("已联网 · 有线网络（DHCP 自动配置）")
             self.mark_online()
         elif any(network["connected"] for network in networks):
             name = [n["ssid"] for n in networks if n["connected"]][0]
@@ -749,11 +772,25 @@ class Wizard:
 
     # --------------------------------------------------------------- page: user
     def page_user(self):
-        box = self.page_box("创建你的账户", "这是桌面的登录账户，也是唯一的管理员账户。")
+        box = self.page_box(
+            "创建你的账户", "设置一个登录账户。它拥有管理员权限，root 账户会继续保持锁定。"
+        )
+
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        card.get_style_context().add_class("oobe-form-card")
+        title = Gtk.Label(label="账户信息", xalign=0)
+        title.get_style_context().add_class("oobe-section-title")
+        card.pack_start(title, False, False, 0)
+        card.pack_start(
+            self.text_label("密码只用于创建本机账户，不会写进设置文件或日志。", "oobe-hint"),
+            False,
+            False,
+            0,
+        )
 
         self.username_entry = self.entry("jh7110")
         self.username_entry.connect("changed", self.on_user_typed)
-        box.pack_start(
+        card.pack_start(
             self.labelled(
                 "用户名", self.username_entry, "小写字母、数字、下划线和连字符，用于登录和终端。"
             ),
@@ -764,16 +801,45 @@ class Wizard:
 
         self.password_entry = self.secret_entry("至少 8 个字符")
         self.password_entry.connect("changed", self.on_user_typed)
-        box.pack_start(self.labelled("密码", self.password_entry, "不会显示，也不写入任何文件。"),
-                       False, False, 0)
+        self.confirm_entry = self.secret_entry("再次输入密码")
 
-        self.confirm_entry = self.secret_entry("再输入一次")
+        password_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        password_row.pack_start(self.password_entry, True, True, 0)
+        self.password_visible = False
+        self.password_toggle = Gtk.Button(label="显示密码")
+        self.password_toggle.set_tooltip_text("切换密码的显示状态")
+        self.password_toggle.connect("clicked", self.toggle_password_visibility)
+        password_row.pack_start(self.password_toggle, False, False, 0)
+        card.pack_start(
+            self.labelled("密码", password_row, "至少 8 个字符；建议使用容易记住的长短语。"),
+            False,
+            False,
+            0,
+        )
+
         self.confirm_entry.connect("changed", self.on_user_typed)
-        box.pack_start(self.labelled("确认密码", self.confirm_entry), False, False, 0)
+        card.pack_start(
+            self.labelled("确认密码", self.confirm_entry), False, False, 0
+        )
+
+        checks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        checks.get_style_context().add_class("oobe-password-checks")
+        self.password_length_hint = self.text_label(
+            "○  密码至少 8 个字符", "oobe-hint"
+        )
+        self.password_length_hint.get_style_context().add_class("oobe-password-check")
+        self.confirmation_hint = self.text_label(
+            "○  两次输入的密码一致", "oobe-hint"
+        )
+        self.confirmation_hint.get_style_context().add_class("oobe-password-check")
+        checks.pack_start(self.password_length_hint, False, False, 0)
+        checks.pack_start(self.confirmation_hint, False, False, 0)
+        card.pack_start(checks, False, False, 0)
 
         self.user_error = self.text_label("", "oobe-error")
         self.user_error.set_visible(False)
-        box.pack_start(self.user_error, False, False, 0)
+        card.pack_start(self.user_error, False, False, 0)
+        box.pack_start(card, False, False, 0)
 
         # Folded by default: the display name and the root model are things most
         # people never need to look at, and both are explained when they do.
@@ -807,6 +873,42 @@ class Wizard:
         box.pack_start(advanced, False, False, 0)
         return box
 
+    def toggle_password_visibility(self, _button):
+        self.password_visible = not self.password_visible
+        self.password_entry.set_visibility(self.password_visible)
+        self.confirm_entry.set_visibility(self.password_visible)
+        self.password_toggle.set_label("隐藏密码" if self.password_visible else "显示密码")
+
+    @staticmethod
+    def set_feedback(label, text, style):
+        context = label.get_style_context()
+        for name in ("oobe-hint", "oobe-error", "oobe-good"):
+            context.remove_class(name)
+        context.add_class(style)
+        label.set_text(text)
+
+    def update_password_feedback(self):
+        password = self.password_entry.get_text()
+        confirmation = self.confirm_entry.get_text()
+        minimum = oobe.MIN_PASSWORD_LENGTH
+
+        if not password:
+            length_text, length_style = "○  密码至少 %d 个字符" % minimum, "oobe-hint"
+        elif len(password) < minimum:
+            length_text = "○  还需至少 %d 个字符" % (minimum - len(password))
+            length_style = "oobe-error"
+        else:
+            length_text, length_style = "✓  密码长度符合要求", "oobe-good"
+        self.set_feedback(self.password_length_hint, length_text, length_style)
+
+        if not confirmation:
+            match_text, match_style = "○  再输入一次以确认", "oobe-hint"
+        elif password == confirmation:
+            match_text, match_style = "✓  两次输入的密码一致", "oobe-good"
+        else:
+            match_text, match_style = "○  两次输入还不一致", "oobe-error"
+        self.set_feedback(self.confirmation_hint, match_text, match_style)
+
     def on_user_typed(self, _entry):
         """Re-check the form as it is typed in.
 
@@ -815,18 +917,33 @@ class Wizard:
         be the first thing the user reads.  Pressing "下一步" always complains,
         which is what leave_user asks for.
         """
-        self.check_user(complain=bool(self.password_entry.get_text()))
+        self.update_password_feedback()
+        self.check_user(complain=False)
 
     def check_user(self, complain=True):
-        problem = (
-            oobe.username_problem(self.username_entry.get_text().strip())
-            or oobe.display_name_problem(self.display_entry.get_text().strip())
-            or oobe.password_problem(
-                self.password_entry.get_text(), self.confirm_entry.get_text()
-            )
-        )
+        username = self.username_entry.get_text().strip()
+        display_name = self.display_entry.get_text().strip()
+        password = self.password_entry.get_text()
+        confirmation = self.confirm_entry.get_text()
+        username_issue = oobe.username_problem(username)
+        display_issue = oobe.display_name_problem(display_name)
+        password_issue = None
+        if not password and complain:
+            password_issue = oobe.password_problem(password, confirmation)
+        elif password and len(password) < oobe.MIN_PASSWORD_LENGTH:
+            password_issue = oobe.password_problem(password, confirmation)
+        elif confirmation and password != confirmation:
+            password_issue = oobe.password_problem(password, confirmation)
+        elif complain and password and not confirmation:
+            password_issue = "请再次输入密码进行确认"
+        problem = username_issue or display_issue or password_issue
         self.user_error.set_text(problem or "")
-        self.user_error.set_visible(bool(problem) and complain)
+        has_typed_invalid_value = bool(
+            username_issue or display_issue or password or confirmation
+        )
+        self.user_error.set_visible(
+            bool(problem) and (complain or has_typed_invalid_value)
+        )
         return not problem
 
     def leave_user(self):

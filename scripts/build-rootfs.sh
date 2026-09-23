@@ -119,6 +119,7 @@ chmod 0755 "$rootfs_dir/usr/libexec/jh7110-prepare" \
     "$rootfs_dir/usr/bin/jh7110-test-graphics" \
     "$rootfs_dir/usr/bin/jh7110-diagnostics" \
     "$rootfs_dir/usr/bin/jh7110-welcome" \
+    "$rootfs_dir/usr/bin/jh7110-ha" \
     "$rootfs_dir/usr/local/sbin/jh7110-mirror"
 # polkit reads its rules as root and requires that nobody else can write them,
 # and the chroot below asserts that; a checkout with a stricter umask would
@@ -299,11 +300,19 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         # board repeats.  A preset file that went missing, or that named the
         # wrong unit, leaves the unit enabled here and stops the build instead
         # of the board.
+        #
+        # jh7110-ha.service is in this list for the opposite reason: it is
+        # optional software, the image does not ship Home Assistant, and a unit
+        # that is enabled on a board where the installer never ran is a failed
+        # start on every boot.  Its ConditionPathExists would keep it from
+        # doing anything, which is exactly why the enabled state has to be
+        # checked here - the symptom of getting this wrong is silent.
         for service in \
             smartmontools.service smartd.service \
             systemd-networkd.service systemd-networkd.socket \
             systemd-networkd-wait-online.service \
-            apt-daily.timer apt-daily-upgrade.timer
+            apt-daily.timer apt-daily-upgrade.timer \
+            jh7110-ha.service
         do
             service_state=$(systemctl is-enabled "$service" 2>/dev/null || true)
             if [[ $service_state == enabled* ]]; then
