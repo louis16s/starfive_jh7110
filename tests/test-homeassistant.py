@@ -560,6 +560,22 @@ class LibraryBehaviour(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
         install_stubs(self.root)
 
+    def test_release_paths_refuse_directory_traversal(self):
+        outside = make_release(self.root, "2026.9.2").parent.parent / "outside"
+        (outside / "bin").mkdir(parents=True)
+        executable = outside / "bin/hass"
+        executable.write_text("#!/bin/sh\nexit 0\n")
+        executable.chmod(0o755)
+        for value in ("../outside", "2026..9", "2026.9/../../outside", ""):
+            with self.subTest(value=value):
+                result = bash(
+                    'source "$JH7110_LIB/homeassistant.sh"; '
+                    'jh7110_ha_release_exists "$BAD_VERSION"',
+                    self.root, check=False, env={"BAD_VERSION": value},
+                )
+                self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(executable.exists())
+
     def test_the_state_file_round_trips(self):
         bash(
             'source "$JH7110_LIB/homeassistant.sh"\n'
@@ -1660,6 +1676,22 @@ class CliBehaviour(unittest.TestCase):
                 f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
             )
         return result
+
+    def test_remove_and_rollback_cannot_escape_releases(self):
+        make_release(self.root, "2026.9.1")
+        make_release(self.root, "2026.9.2")
+        outside = make_release(self.root, "../outside")
+        for command in ("remove", "rollback"):
+            result = self.run_cli(command, "../outside", check=False)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertTrue((outside / "bin/hass").exists())
+
+    def test_logs_rejects_missing_or_invalid_line_counts(self):
+        for arguments in (("-n",), ("-n", "-f"), ("-n", "abc"), ("-n", "-1")):
+            with self.subTest(arguments=arguments):
+                result = self.run_cli("logs", *arguments, check=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("logs -n requires", result.stderr)
 
     def test_help_lists_every_command(self):
         out = self.run_cli("help").stdout

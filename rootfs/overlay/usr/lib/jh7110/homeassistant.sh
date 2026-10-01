@@ -209,12 +209,21 @@ jh7110_ha_python_ready() {
         >/dev/null 2>&1
 }
 
+# Every release path is derived from a validated numeric version.  Keep the
+# check here so removal, rollback and callers of this library share it.
+jh7110_ha_valid_version() {
+    [[ "${1:-}" =~ ^[0-9]+(\.[0-9]+)+$ ]]
+}
+
 jh7110_ha_release_dir() {
+    jh7110_ha_valid_version "$1" || return 1
     printf '%s/releases/%s' "$JH7110_HA_PREFIX" "$1"
 }
 
 jh7110_ha_release_exists() {
-    [[ -x "$(jh7110_ha_release_dir "$1")/bin/hass" ]]
+    local release
+    release=$(jh7110_ha_release_dir "$1") || return 1
+    [[ -x "$release/bin/hass" ]]
 }
 
 # Every release that is complete enough to run, oldest first by directory
@@ -249,7 +258,7 @@ jh7110_ha_current_version() {
 # is exactly when an upgrade is running.
 jh7110_ha_switch_current() {
     local version=$1 release link temporary
-    release=$(jh7110_ha_release_dir "$version")
+    release=$(jh7110_ha_release_dir "$version") || return 1
     [[ -x "$release/bin/hass" ]] || {
         jh7110_ha_log "release $version is not complete: $release/bin/hass is missing"
         return 1
@@ -772,10 +781,10 @@ jh7110_ha_resolve_version() {
 jh7110_ha_resolve_requested() {
     local requested=${1:-}
     if [[ -n "$requested" ]]; then
-        [[ "$requested" == *[!0-9.]* || "$requested" == .* || "$requested" == *. ]] && {
+        if ! jh7110_ha_valid_version "$requested"; then
             jh7110_ha_log "not a Home Assistant version: $requested"
             return 1
-        }
+        fi
         printf '%s' "$requested"
         return 0
     fi
@@ -863,7 +872,7 @@ jh7110_ha_fetch_wheels() {
 # keeping, and it is what makes the next attempt cheaper.
 jh7110_ha_create_release() {
     local version=$1 release python
-    release=$(jh7110_ha_release_dir "$version")
+    release=$(jh7110_ha_release_dir "$version") || return 1
     python=$(jh7110_ha_python_bin)
 
     local extra=$JH7110_HA_PIP_EXTRA_INDEX

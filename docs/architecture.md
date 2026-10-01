@@ -1,6 +1,6 @@
 # JH7110 Desktop Architecture
 
-Status: Phase 1 design baseline
+Status: implemented BSP image builder; hardware acceptance remains board-dependent
 Boards: `visionfive2` and `mars`
 Userspace: one Debian Trixie riscv64 rootfs
 Kernel strategy: stable StarFive 6.12 BSP first, mainline experiments isolated
@@ -38,9 +38,9 @@ source cache + verified commits + license gate
                                                 +--> manifest, logs, checksums
 ```
 
-The build graph will be implemented as small scripts and Make targets. `build.sh` is only a user-facing dispatcher; it must not contain the implementation of rootfs, kernel, bootloader or image assembly.
+The build graph is implemented as small scripts and Make targets. `build.sh` is only a user-facing dispatcher; it must not contain the implementation of rootfs, kernel, bootloader or image assembly.
 
-## Repository layout for later phases
+## Original layout plan
 
 ```text
 jh7110-desktop/
@@ -99,7 +99,27 @@ jh7110-desktop/
 └── .github/workflows/
 ```
 
-The Phase 1 commit intentionally contains only the research and architecture decisions. Code and generated artifacts are added in subsequent phases after the sources and licenses are accepted.
+The tree above records the original layout plan; actual build entry points are
+in `scripts/`, board profiles in `board/`, and shipped runtime files in
+`rootfs/overlay/`.
+
+## Validation and runtime boundaries
+
+`make test` runs host-side regression tests against sandbox directories. It
+requires Bash and Python, but not the Linux image-building toolchain.
+`make check` additionally validates the selected board, host prerequisites and
+source lock. CI uses the complete check before compilation.
+
+The first-run GTK wizard runs as the greeter user. Machine changes are handled
+by `usr/libexec/jh7110-oobe-backend`, which checks Unix socket peer credentials,
+validates requests and calls narrowly scoped account and hostname helpers.
+
+Home Assistant is optional and disabled in the shipped image. Its management
+CLI uses `usr/lib/jh7110/homeassistant.sh` for release paths and state. Numeric
+release identifiers are validated at the shared path boundary, so installation,
+rollback and removal cannot interpret version arguments as directory paths.
+The service runs as a dedicated account; its configuration survives release
+switches and removals.
 
 ## Board profile contract
 

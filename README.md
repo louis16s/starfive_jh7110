@@ -334,6 +334,8 @@ glmark2-x11        # X11 会话；另有 glmark2-wayland、glmark2-drm
 
 ## 构建
 
+代码回归测试可单独运行 `make test`，不需要交叉编译器、QEMU 或镜像制作工具。`make check` 在回归测试之外，还检查板级配置、构建主机工具和锁定的源码记录。
+
 主机优先支持 Ubuntu 24.04 x86_64。需要 mmdebstrap、QEMU riscv64 用户态、riscv64 交叉编译器、dtc、dpkg-deb 和常用构建工具。
 
 ~~~sh

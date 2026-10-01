@@ -8,7 +8,7 @@ BUILD_TYPE ?= release
 # silently downloading a tree that the build then refuses to use.
 UBOOT_SOURCE := $(shell bash -c 'source "board/$(BOARD)/profile.conf" >/dev/null 2>&1; printf %s "$$UBOOT_SOURCE"')
 
-.PHONY: check profile verify-sources host-check fetch kernel uboot opensbi gpu-package rootfs install-kernel image compress manifest
+.PHONY: test check profile verify-sources host-check fetch kernel uboot opensbi gpu-package rootfs install-kernel image compress manifest
 
 # Two of the tests import the Python the image ships, and a stock CPython writes
 # bytecode beside the source it imports.  The overlay is what the image is built
@@ -16,9 +16,12 @@ UBOOT_SOURCE := $(shell bash -c 'source "board/$(BOARD)/profile.conf" >/dev/null
 # bytecode in a per-user cache, which is why it only shows up on the machine
 # that builds the image.  tests/test-shipped-python.py is what catches a tree
 # that carries bytecode anyway.
-check: export PYTHONDONTWRITEBYTECODE = 1
+test: export PYTHONDONTWRITEBYTECODE = 1
 
-check:
+check: test profile host-check verify-sources
+
+# Host-side regressions can run without the Linux image-building toolchain.
+test:
 	bash tests/test-hostname.sh
 	bash tests/test-account.sh
 	bash tests/test-diagnostics.sh
@@ -36,9 +39,6 @@ check:
 	python3 tests/test-documented-commands.py
 	python3 tests/test-homeassistant.py
 	python3 tests/test-console-and-ssh.py
-	./scripts/validate-profile.sh "$(BOARD)"
-	./scripts/host-check.sh
-	./scripts/verify-source-lock.sh
 
 profile:
 	./scripts/validate-profile.sh "$(BOARD)"
