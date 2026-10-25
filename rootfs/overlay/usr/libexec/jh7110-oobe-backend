@@ -146,6 +146,7 @@ STATE_DEFAULTS = {
 # floor the rest of the project uses.
 MIN_PASSWORD_LENGTH = 8
 MAX_VALUE_LENGTH = 256
+MAX_DISPLAY_NAME_LENGTH = 64
 MAX_HARDWARE_REPORT = 64 * 1024
 
 
@@ -196,17 +197,27 @@ def write_atomic(path, data, mode=0o644):
         pass
 
 
-def run(argv, stdin_text=None):
+def run(argv, stdin_text=None, environment=None):
     """Run one of the project's own tools.
 
     Every caller passes a list built here from a fixed program and validated
     values, which is what keeps this from being the arbitrary-command interface
     it must never be.
+
+    `environment` adds variables to this one call.  It is how the display name
+    reaches jh7110-account: that tool reads it from the environment rather than
+    an argument, because GECOS holds spaces and CJK characters that a command
+    line would mangle.
     """
+    env = None
+    if environment:
+        env = dict(os.environ)
+        env.update(environment)
     return subprocess.run(
         argv,
         input=stdin_text,
         text=True,
+        env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         check=False,
@@ -254,6 +265,28 @@ def require_password(params, key="password"):
 
 def require_username(params):
     return require_text(params, "username", "user name", max_length=32)
+
+
+def require_display_name(params):
+    """The optional name the login screen shows, which is the GECOS field.
+
+    Absent and empty mean the same thing - the account tool then leaves the
+    field alone - so this is the one value here that may be empty.  What it
+    must not carry is a control character, because the value is handed to
+    jh7110-account through the environment and goes on to useradd; the tool
+    refuses ',' and ':' itself, which is what keeps the rule in one place.
+    """
+    value = params.get("display_name", "")
+    if value is None:
+        value = ""
+    if not isinstance(value, str):
+        raise SetupError("the display name is not text")
+    value = value.strip()
+    if len(value) > MAX_DISPLAY_NAME_LENGTH:
+        raise SetupError("the display name is too long")
+    if any(character in value for character in ("\n", "\r", "\0")):
+        raise SetupError("the display name contains a control character")
+    return value
 
 
 def valid_username(name):
@@ -441,9 +474,10 @@ class Backend:
         username = require_username(params)
         if not valid_username(username):
             raise SetupError("that user name cannot be used")
+        display_name = require_display_name(params)
         password = require_password(params)
         try:
-            self._account_create(username, password)
+            self._account_create(username, password, display_name)
         finally:
             del password
         with State() as state:
@@ -467,14 +501,22 @@ class Backend:
             del password
         return {"username": username}
 
-    def _account_create(self, username, password):
+    def _account_create(self, username, password, display_name=""):
         """Create or repair the account through the one tool that does it.
 
         The password goes in on standard input: an argument would be visible in
         ps to every process on the board, and this one is a person's password.
+        The display name goes the other way, as an environment variable, which
+        is the interface jh7110-account documents for it - an empty one is not
+        set at all, so a repair never clears a name the administrator set.
         """
+        environment = {"JH7110_DISPLAY_NAME": display_name} if display_name else None
         try:
-            result = run([ACCOUNT_TOOL, "create", username], stdin_text=password + "\n")
+            result = run(
+                [ACCOUNT_TOOL, "create", username],
+                stdin_text=password + "\n",
+                environment=environment,
+            )
         except OSError as error:
             raise SetupError("the account tool could not be run: %s" % error.strerror)
         if result.returncode != 0:
@@ -590,8 +632,21 @@ class Backend:
                 )
         else:
             log("sshd is not installed; the ssh configuration was not validated")
-        if not enabled and os.path.exists(SYSTEMCTL):
-            run([SYSTEMCTL, "disable", "--now", "ssh.service"])
+        # The switch is one state, so both of its positions have to be applied:
+        # a board whose ssh was turned off by an earlier run of this setup gets
+        # it back by running the setup again, and a state file that said
+        # ssh_enabled while the unit stayed disabled would be a record of what
+        # was asked for rather than of what the machine is.  `--now` is what
+        # makes "on" mean the door is open rather than open after a reboot; on
+        # an ordinary run ssh.service is already enabled by the image and
+        # started after jh7110-prepare made the host keys, so this is a no-op.
+        if os.path.exists(SYSTEMCTL):
+            verb = "enable" if enabled else "disable"
+            result = run([SYSTEMCTL, verb, "--now", "ssh.service"])
+            if result.returncode != 0:
+                raise SetupError(
+                    failure_message(result, "the ssh service could not be %sd" % verb)
+                )
         with State() as state:
             current = state.load()
             current["ssh_enabled"] = enabled

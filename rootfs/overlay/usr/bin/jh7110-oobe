@@ -550,8 +550,15 @@ class Wizard:
         self.next_button.set_sensitive(True)
         self.next_button.grab_focus()
 
+    def populate_locales(self):
+        """Offer the languages this image carries, as the board describes them."""
+        self.locale_combo.remove_all()
+        for locale, label in oobe.locale_choices(self.board.get("supported_locales")):
+            self.locale_combo.append(locale, "%s（%s）" % (label, locale))
+
     def prefill(self):
         """Put the board's own defaults in the fields before the user sees them."""
+        self.populate_locales()
         self.hostname_entry.set_text(self.session.hostname)
         self.username_entry.set_text(self.session.username)
         self.display_entry.set_text(self.session.username)
@@ -960,8 +967,10 @@ class Wizard:
         box = self.page_box("区域设置", "语言、时区和键盘布局随时可以修改，这里只是给出默认值。")
 
         self.locale_combo = Gtk.ComboBoxText()
-        for locale, label in sorted(oobe.LOCALE_LABELS.items(), key=lambda item: item[1]):
-            self.locale_combo.append(locale, "%s（%s）" % (label, locale))
+        # Filled in by populate_locales once the board has answered: the
+        # languages on offer are the locales this image generated, and a menu
+        # of every language this program has a label for would offer eight
+        # choices the backend refuses at the last step of the setup.
         box.pack_start(
             self.labelled("语言和区域", self.locale_combo, "影响菜单语言和日期、数字格式。"),
             False,
@@ -993,7 +1002,10 @@ class Wizard:
     def select_locale(self, locale):
         self.locale_combo.set_active_id(locale)
         if self.locale_combo.get_active() < 0:
-            self.locale_combo.set_active_id("en_US.UTF-8")
+            # The board named a locale it does not list: show the first one it
+            # does, so the page never sits on an empty box that would send
+            # nothing to the backend.
+            self.locale_combo.set_active(0)
 
     def select_timezone(self, timezone):
         self.timezone_combo.get_child().set_text(timezone)

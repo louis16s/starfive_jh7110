@@ -142,10 +142,13 @@ sudo jh7110-prepare
 SSH        开启，root 登录始终拒绝
 ~~~
 
-「地区」页可选的界面语言有十种：简体中文、繁體中文、English (United States)、
-English (United Kingdom)、日本語、한국어、Deutsch、Français、Español、Русский。
-时区和键盘布局的候选来自这台机器上实际存在的 `/usr/share/zoneinfo` 和
-`/usr/share/X11/xkb/symbols`，所以下拉框里没列出的值也输得进去。
+「地区」页的三项都只从这个系统实际具备的值里选。界面语言是镜像生成的 locale
+（`/etc/jh7110/board.conf` 的 `SUPPORTED_LOCALES`，默认 `zh_CN.UTF-8` 和
+`en_US.UTF-8`；要加别的语言，在板级 profile 里把它加进这个变量），后端在最后一步
+也会拒绝一个没有生成的 locale——`LANG` 指向不存在的 locale 不会得到那个语言的桌面，
+只会得到 C locale。时区和键盘布局的候选来自这台机器上实际存在的
+`/usr/share/zoneinfo` 和 `/usr/share/X11/xkb/symbols`，后两个下拉框里没列出的值
+也输得进去。
 
 密码按**字符**而不是字节计算长度，三个汉字算三个字符；它只从输入框走到后端，
 完成后输入框立刻清空。输入框默认隐藏密码，也可点击「显示密码」检查输入。

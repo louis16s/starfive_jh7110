@@ -450,6 +450,29 @@ def locale_label(locale):
     return LOCALE_LABELS.get(locale, locale)
 
 
+def locale_choices(supported=None, labels=LOCALE_LABELS):
+    """The pairs the region page offers: (locale, label), by label.
+
+    The list is the image's, not this module's.  What the desktop can actually
+    speak is the set of locales the image generated - SUPPORTED_LOCALES in
+    /etc/jh7110/board.conf, which the backend reads and enforces - and a menu
+    offering a language outside it is a choice that fails at the last step of
+    the setup: LANG naming a locale the archive does not hold is not a desktop
+    in that language, it is the C locale with a menu that says otherwise.  The
+    labels below are only how a locale is spelled to a person, so a locale from
+    a profile this module has never heard of is still offered, under its own
+    name.
+
+    An empty list - an older board.conf without the key - falls back to every
+    label, which is what the wizard offered before it asked the board.
+    """
+    names = [name for name in (supported or []) if name]
+    if not names:
+        names = list(labels)
+    return sorted(((name, labels.get(name, name)) for name in names),
+                  key=lambda choice: choice[1])
+
+
 # ---------------------------------------------------------------------------
 # What the board turned out to be
 # ---------------------------------------------------------------------------

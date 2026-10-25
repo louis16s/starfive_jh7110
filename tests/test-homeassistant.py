@@ -1320,6 +1320,22 @@ class TuyaLocalFetch(unittest.TestCase):
             (directory / f"page{number}").write_text(body, encoding="utf-8")
         return directory
 
+    def test_a_service_that_will_not_restart_does_not_undo_the_install(self):
+        # By the time the service is restarted the integration is already in
+        # place, and a board where Home Assistant is not running - not
+        # installed yet, or stopped by the administrator - is not a failed
+        # tuya-local install.  A plain `systemctl` is what tolerates that:
+        # systemctl_do reports a failure by exiting, which `|| true` cannot
+        # overrule, so the command used to end in an error after succeeding.
+        stub = self.stubs / "systemctl"
+        stub.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+        stub.chmod(0o755)
+        tags = self.root / "tags"
+        tags.write_text("refs/tags/2026.9.1\n", encoding="utf-8")
+        result = self.install(env={"GIT_TAGS": str(tags), "GIT_COMMIT": "b" * 40})
+        self.assertTrue((self.installed() / "manifest.json").is_file())
+        self.assertIn("2026.9.1", result.stdout)
+
     def test_the_newest_tag_is_the_newest_version_and_not_the_last_line(self):
         # These tags are dates, and the month is not zero padded, so a plain
         # sort puts 2026.10.0 before 2026.9.1 - and the board would silently

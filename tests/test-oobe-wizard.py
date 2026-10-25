@@ -213,9 +213,18 @@ class ComboBoxText(Widget):
     def append_text(self, text):
         self.entries.append(text)
 
+    def remove_all(self):
+        self.ids = []
+        self.entries = []
+        self.active_id = None
+
     def set_active_id(self, identifier):
         if identifier in self.ids:
             self.active_id = identifier
+
+    def set_active(self, index):
+        if 0 <= index < len(self.ids):
+            self.active_id = self.ids[index]
 
     def get_active_id(self):
         if self.child is not None:
@@ -759,6 +768,24 @@ class ChoiceTests(Sandbox):
     def test_locales_have_labels(self):
         self.assertEqual(oobe.locale_label("zh_CN.UTF-8"), "简体中文")
         self.assertEqual(oobe.locale_label("xx_XX.UTF-8"), "xx_XX.UTF-8")
+
+    def test_only_the_locales_the_image_carries_are_offered(self):
+        # The backend refuses a locale the image did not generate, so offering
+        # one here would be a choice that fails at the last step of the setup.
+        offered = oobe.locale_choices(["en_US.UTF-8", "zh_CN.UTF-8"])
+        self.assertEqual(
+            offered, [("en_US.UTF-8", "English (United States)"), ("zh_CN.UTF-8", "简体中文")]
+        )
+        self.assertNotIn("ja_JP.UTF-8", [locale for locale, _label in offered])
+
+    def test_a_locale_without_a_label_is_still_offered_under_its_name(self):
+        offered = oobe.locale_choices(["it_IT.UTF-8"])
+        self.assertEqual(offered, [("it_IT.UTF-8", "it_IT.UTF-8")])
+
+    def test_a_board_that_names_no_locale_falls_back_to_every_label(self):
+        offered = oobe.locale_choices([])
+        self.assertEqual(len(offered), len(oobe.LOCALE_LABELS))
+        self.assertIn(("zh_CN.UTF-8", "简体中文"), offered)
 
 
 # ---------------------------------------------------------------------------
@@ -1412,6 +1439,16 @@ class WizardTests(Sandbox):
         self.advance(wizard)
         self.assertEqual(wizard.current, "region")
         self.assertIn("时区", wizard.status.get_text())
+
+    def test_the_region_page_offers_the_locales_the_image_carries(self):
+        # The board names the locales it generated, and the backend refuses
+        # anything outside that list - so the page has to be built from the
+        # board's answer rather than from the languages this program has labels
+        # for, or the choice is only discovered to be unusable at the end.
+        self.backend.board["supported_locales"] = ["en_US.UTF-8", "zh_CN.UTF-8"]
+        wizard = self.wizard()
+        self.assertEqual(wizard.locale_combo.ids, ["en_US.UTF-8", "zh_CN.UTF-8"])
+        self.assertEqual(wizard.locale_combo.get_active_id(), "zh_CN.UTF-8")
 
     def test_a_failed_step_offers_a_retry_that_continues(self):
         wizard = self.wizard()

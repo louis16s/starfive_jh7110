@@ -39,6 +39,7 @@ ACCOUNT_STUB = """#!/bin/bash
 # argument and that the name it was given is the one in the request.
 set -u
 printf 'account %%s\\n' "$*" >> "%(calls)s"
+printf 'account-display-name %%s\\n' "${JH7110_DISPLAY_NAME-<unset>}" >> "%(calls)s"
 if [ "${ACCOUNT_FAIL:-0}" = 1 ]; then
     echo "jh7110-account: the account could not be created" >&2
     exit 1
@@ -68,6 +69,10 @@ exit "${SSHD_STATUS:-0}"
 SYSTEMCTL_STUB = """#!/bin/bash
 set -u
 printf 'systemctl %%s\\n' "$*" >> "%(calls)s"
+if [ "${SYSTEMCTL_STATUS:-0}" != 0 ]; then
+    echo "Failed to enable unit: $*" >&2
+    exit "${SYSTEMCTL_STATUS}"
+fi
 exit 0
 """
 
@@ -280,6 +285,36 @@ class MethodTests(unittest.TestCase):
         self.assertTrue(state["user_created"])
         self.assertNotIn(password, self.state_file.read_text())
 
+    def test_create_user_hands_the_display_name_to_the_account_tool(self):
+        # The wizard collects it under "advanced options" and the account tool
+        # is what writes it into GECOS.  The value travels in the environment
+        # rather than as an argument, so it is not in ps and a name with spaces
+        # or CJK characters survives the trip.
+        self.ok(
+            "CreateUser",
+            {"username": "jh7110", "password": "longenough", "display_name": "番鼠大王"},
+        )
+        self.assertIn("account create jh7110\n", self.calls())
+        self.assertIn("account-display-name 番鼠大王", self.calls())
+
+    def test_an_account_without_a_display_name_sets_none(self):
+        # A repair must not clear a name the administrator already has, so the
+        # variable is simply not set when the request carries no name.
+        self.ok("CreateUser", {"username": "jh7110", "password": "longenough"})
+        self.assertIn("account-display-name <unset>", self.calls())
+
+    def test_a_display_name_that_cannot_be_a_gecos_field_is_refused(self):
+        for display_name in ("x" * 65, "San\nZhang", "San\rZhang", 12, ["x"]):
+            self.refused(
+                "CreateUser",
+                {
+                    "username": "jh7110",
+                    "password": "longenough",
+                    "display_name": display_name,
+                },
+            )
+        self.assertFalse(self.state_file.exists(), "a refused account was still recorded")
+
     def test_create_user_refuses_what_the_account_tool_would_refuse(self):
         for username in ("root", "Root", "1user", "bad name", "-x", "", "a" * 33):
             self.refused("CreateUser", {"username": username, "password": "longenough"})
@@ -401,6 +436,30 @@ class MethodTests(unittest.TestCase):
         self.assertFalse(result["ssh_enabled"])
         self.assertFalse(self.state()["ssh_enabled"])
         self.assertIn("systemctl disable --now ssh.service", self.calls())
+
+    def test_ssh_can_be_turned_back_on(self):
+        # The switch is one state, so running the setup again has to be able to
+        # put it back: a board whose ssh was turned off here would otherwise
+        # carry ssh_enabled=true in its state file while the unit stayed
+        # disabled, which is a record of what was asked for rather than of what
+        # the machine is.
+        self.ok("ConfigureSSH", {"enabled": False})
+        result = self.ok("ConfigureSSH", {"enabled": True})
+        self.assertTrue(result["ssh_enabled"])
+        self.assertTrue(self.state()["ssh_enabled"])
+        self.assertIn("systemctl enable --now ssh.service", self.calls())
+
+    def test_a_refused_systemctl_is_reported_and_not_recorded(self):
+        os.environ["SYSTEMCTL_STATUS"] = "1"
+        try:
+            error = self.refused("ConfigureSSH", {"enabled": True})
+        finally:
+            del os.environ["SYSTEMCTL_STATUS"]
+        self.assertIn("ssh.service", error)
+        self.assertFalse(
+            self.state_file.exists() and "ssh_enabled" in self.state(),
+            "a failed systemctl was still recorded as applied",
+        )
 
     # -- the report and the end -------------------------------------------
     def test_save_hardware_writes_the_report(self):

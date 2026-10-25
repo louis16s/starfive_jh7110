@@ -363,7 +363,11 @@ cmd_install_tuya_local() {
         jh7110_ha_state_set HA_TUYA_LOCAL_COMMIT ''
     fi
 
-    systemctl_do restart "$JH7110_HA_SERVICE" 2>/dev/null || true
+    # Not systemctl_do: that reports a failed restart by exiting, and `|| true`
+    # cannot overrule an exit.  A service that is not running - not installed
+    # yet, or stopped by the administrator - is not a failed integration
+    # install either way, and the next start reads the new tree.
+    systemctl restart "$JH7110_HA_SERVICE" 2>/dev/null || true
     if [[ -n "$commit" ]]; then
         printf 'tuya-local %s installed (%s).\n' "$ref" "${commit:0:12}"
     else
