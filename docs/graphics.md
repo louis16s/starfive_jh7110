@@ -37,6 +37,11 @@ Mars 其他 PCB 修订版引脚与电源对应关系尚需核对。
 
 ## GPU 集成
 
+[Mesa PowerVR 支持表](https://docs.mesa3d.org/drivers/powervr.html) 将 BXE-4-32
+（BVNC 36.50.54.182）列为未支持。已有设备信息和固件，尚不能据此替换 BSP 驱动。
+诊断时查看 Vulkan 的 `deviceName` 和 GL 的 renderer 字段。加载器日志出现
+PowerVR 字样并不能确认设备可用。枚举成功后仍需运行实际渲染负载验证性能。
+
 构建检查 DRM、Verisilicon、HDMI 和 IMG Rogue 必须启用。工程从
 `sources.lock` 中固定的 StarFive `img-gpu-powervr-bin-1.19.6345021.tar.gz`
 生成 `jh7110-pvr-rogue_1.19.6345021-3_riscv64.deb`，构建时校验归档

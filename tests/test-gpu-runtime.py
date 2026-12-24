@@ -103,6 +103,8 @@ class Runtime(unittest.TestCase):
             rendered = (renderers or {}).get(command)
             if rendered is None:
                 rendered = vulkan_renderer if command == 'vulkaninfo' and vulkan_renderer else renderer
+                field = "deviceName =" if command == "vulkaninfo" else "OpenGL renderer string:"
+                rendered = f"{field} {rendered}"
             body = f'echo "{rendered}"'
             if command in failing:
                 # eglinfo -B exits 2 on this image while still printing a full
@@ -127,6 +129,14 @@ class Runtime(unittest.TestCase):
         result = self.graphics()
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertIn('诊断失败计数: 0', result.stdout)
+
+    def test_loader_messages_are_not_renderers(self):
+        result = self.graphics(renderers={
+            "vulkaninfo": "driverName = PowerVR Rogue",
+            "glxinfo": "PowerVR failed to initialize",
+        })
+        self.assertIn("FAIL Vulkan", result.stdout)
+        self.assertIn("FAIL OpenGL", result.stdout)
 
     def test_software_renderer_fails(self):
         result = self.graphics(renderer='llvmpipe')

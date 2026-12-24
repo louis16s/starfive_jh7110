@@ -81,6 +81,16 @@ probe() {
     if [[ -n "$result" ]]; then
         printf '%s\n' "$result"
     fi
+    # Loader messages and vendor names alone do not identify a rendering device.
+    local evidence="" field
+    case "$label" in
+        Vulkan) field='^[[:space:]]*deviceName[[:space:]]*=' ;;
+        OpenGL|EGL) field='^[[:space:]]*(OpenGL.*renderer string|Device)[[:space:]]*:' ;;
+        *) field='' ;;
+    esac
+    if [[ -n "$field" ]]; then
+        evidence=$(grep -Ei "$field" <<<"$result" || true)
+    fi
     case "$label" in
         # Vulkan 是这块板子上唯一的硬件加速证据：IMG ICD 只选择厂商
         # 驱动，所以软件渲染器在这里就是 GPU 不工作。
@@ -88,10 +98,10 @@ probe() {
             if ((status != 0)); then
                 printf 'FAIL %s: 命令失败或超时\n' "$label"
                 failures=$((failures + 1))
-            elif grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$result"; then
+            elif grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$evidence"; then
                 printf 'FAIL %s: 发现软件渲染器，不能确认硬件加速通过\n' "$label"
                 failures=$((failures + 1))
-            elif ! grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$result"; then
+            elif ! grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$evidence"; then
                 printf 'FAIL %s: 没有 PowerVR renderer/device 证据\n' "$label"
                 failures=$((failures + 1))
             else
@@ -109,10 +119,10 @@ probe() {
             if ((status == 124)); then
                 printf 'FAIL %s: 命令超时\n' "$label"
                 failures=$((failures + 1))
-            elif grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$result"; then
+            elif grep -Eiq 'llvmpipe|softpipe|lavapipe|software rasterizer' <<<"$evidence"; then
                 printf 'WARN %s: 软件渲染是 X11/modesetting 的默认路径，不算 GPU 加速；请以 Vulkan 结果为准\n' "$label"
                 warnings=$((warnings + 1))
-            elif grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$result"; then
+            elif grep -Eiq 'powervr|img[ -]?bxe|rogue|img technologies' <<<"$evidence"; then
                 printf 'PASS %s: 发现 PowerVR 设备\n' "$label"
             elif ((status != 0)); then
                 printf 'FAIL %s: 命令失败（退出码 %s）\n' "$label" "$status"

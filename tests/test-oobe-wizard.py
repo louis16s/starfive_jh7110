@@ -663,9 +663,12 @@ class NetworkTests(Sandbox):
 
     def test_a_missing_nmcli_is_not_an_error(self):
         self.answers = [(127, "", "No such file or directory")]
-        self.assertEqual(oobe.wifi_devices(), [])
+        self.assertEqual(oobe.network_devices(), ([], False))
         self.assertEqual(oobe.wifi_networks(), [])
-        self.assertFalse(oobe.ethernet_connected())
+
+    def test_mixed_interfaces(self):
+        self.answers = [(0, "eth0:ethernet:connected\nwlan0:wifi:disconnected", "")]
+        self.assertEqual(oobe.network_devices(), (["wlan0"], True))
 
 
 class HardwareTests(Sandbox):
@@ -1171,16 +1174,13 @@ class WizardTests(Sandbox):
                         "error": 0, "unsupported": 0},
         }
         self.addCleanup(setattr, oobe, "hardware_report", self.original_hardware)
-        self.original_wifi_devices = oobe.wifi_devices
+        self.original_network_devices = oobe.network_devices
         self.original_wifi_networks = oobe.wifi_networks
-        self.original_ethernet = oobe.ethernet_connected
         self.original_wifi_connect = oobe.wifi_connect
-        oobe.wifi_devices = lambda: []
+        oobe.network_devices = lambda: ([], False)
         oobe.wifi_networks = lambda: []
-        oobe.ethernet_connected = lambda: False
-        self.addCleanup(setattr, oobe, "wifi_devices", self.original_wifi_devices)
+        self.addCleanup(setattr, oobe, "network_devices", self.original_network_devices)
         self.addCleanup(setattr, oobe, "wifi_networks", self.original_wifi_networks)
-        self.addCleanup(setattr, oobe, "ethernet_connected", self.original_ethernet)
         self.addCleanup(setattr, oobe, "wifi_connect", self.original_wifi_connect)
         self.log_lines = []
         self.wizard_module.log = lambda message: self.log_lines.append(message)
@@ -1470,7 +1470,7 @@ class WizardTests(Sandbox):
 
     # ------------------------------------------------------------- network
     def test_a_wireless_network_asks_for_the_password_and_sends_it_on_stdin(self):
-        oobe.wifi_devices = lambda: ["wlan0"]
+        oobe.network_devices = lambda: (["wlan0"], False)
         oobe.wifi_networks = lambda: [
             {"ssid": "Cafe", "signal": 70, "security": "WPA2", "connected": False}
         ]
@@ -1498,7 +1498,7 @@ class WizardTests(Sandbox):
         self.assertIn("Cafe", wizard.status.get_text())
 
     def test_a_failed_connection_is_reported_on_the_page(self):
-        oobe.wifi_devices = lambda: ["wlan0"]
+        oobe.network_devices = lambda: (["wlan0"], False)
         oobe.wifi_networks = lambda: [
             {"ssid": "Cafe", "signal": 70, "security": "WPA2", "connected": False}
         ]
@@ -1513,7 +1513,7 @@ class WizardTests(Sandbox):
         self.assertIn("oobe-error", wizard.status.get_style_context().classes)
 
     def test_cancelling_the_password_dialog_connects_to_nothing(self):
-        oobe.wifi_devices = lambda: ["wlan0"]
+        oobe.network_devices = lambda: (["wlan0"], False)
         oobe.wifi_networks = lambda: [
             {"ssid": "Cafe", "signal": 70, "security": "WPA2", "connected": False}
         ]
@@ -1532,11 +1532,11 @@ class WizardTests(Sandbox):
         self.advance(wizard)
         self.assertIn("没有检测到无线网卡", wizard.network_hint.get_text())
 
-    def test_a_connected_ethernet_link_is_reported_as_dhcp_ready(self):
-        oobe.ethernet_connected = lambda: True
+    def test_a_connected_ethernet_link_is_reported_as_connected(self):
+        oobe.network_devices = lambda: ([], True)
         wizard = self.wizard()
         self.advance(wizard)
-        self.assertIn("有线网络（DHCP 自动配置）", wizard.network_status.get_text())
+        self.assertIn("有线网络已连接", wizard.network_status.get_text())
         self.assertTrue(wizard.session.network_configured)
 
     def test_an_offline_machine_can_still_be_set_up(self):

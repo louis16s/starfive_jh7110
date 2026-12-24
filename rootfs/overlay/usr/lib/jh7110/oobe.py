@@ -214,6 +214,7 @@ def run_command(argv, stdin_text=None, timeout=60):
         result = subprocess.run(
             argv,
             input=stdin_text,
+            env=dict(os.environ, LC_ALL="C.UTF-8"),
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -247,29 +248,25 @@ def split_escaped(line):
     return fields
 
 
-def wifi_devices():
-    """The wireless interfaces NetworkManager knows about."""
-    status, out, _err = run_command(
-        ["nmcli", "--terse", "--fields", "DEVICE,TYPE", "device", "status"], timeout=20
-    )
-    if status != 0:
-        return []
-    return [fields[0] for fields in map(split_escaped, out.splitlines())
-            if len(fields) >= 2 and fields[1] == "wifi"]
-
-
-def ethernet_connected():
+def network_devices():
+    """Read both interface types from one NetworkManager snapshot."""
     status, out, _err = run_command(
         ["nmcli", "--terse", "--fields", "DEVICE,TYPE,STATE", "device", "status"],
         timeout=20,
     )
-    if status != 0:
-        return False
+    if status:
+        return [], False
+    wireless = []
+    wired = False
     for line in out.splitlines():
         fields = split_escaped(line)
-        if len(fields) >= 3 and fields[1] == "ethernet" and fields[2] == "connected":
-            return True
-    return False
+        if len(fields) < 3:
+            continue
+        if fields[1] == "wifi":
+            wireless.append(fields[0])
+        elif fields[1:3] == ["ethernet", "connected"]:
+            wired = True
+    return wireless, wired
 
 
 def wifi_networks():

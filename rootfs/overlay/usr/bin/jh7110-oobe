@@ -627,8 +627,8 @@ class Wizard:
         self.network_empty.set_visible(False)
 
         def work():
-            devices = oobe.wifi_devices()
-            return devices, oobe.ethernet_connected(), oobe.wifi_networks() if devices else []
+            devices, wired = oobe.network_devices()
+            return devices, wired, oobe.wifi_networks() if devices else []
 
         self.in_background(work, self.network_ready)
 
@@ -638,7 +638,7 @@ class Wizard:
             return
         devices, wired, networks = result
         if wired:
-            self.network_status.set_text("已联网 · 有线网络（DHCP 自动配置）")
+            self.network_status.set_text("有线网络已连接")
             self.mark_online()
         elif any(network["connected"] for network in networks):
             name = [n["ssid"] for n in networks if n["connected"]][0]
