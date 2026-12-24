@@ -1,6 +1,9 @@
 name: Build JH7110 Desktop
 
 on:
+  pull_request:
+    paths:
+      - scripts/compress-image.sh
   workflow_dispatch:
     inputs:
       board:
@@ -67,7 +70,7 @@ jobs:
       # having produced nothing.  Fail here instead.
       - name: Validate board and build type
         env:
-          BOARD: ${{ inputs.board }}
+          BOARD: ${{ inputs.board || 'all' }}
           BUILD_TYPE: ${{ inputs.build_type }}
         run: |
           set -Eeuo pipefail

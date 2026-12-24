@@ -70,6 +70,27 @@ class ReleaseAssets(unittest.TestCase):
             cwd=root, env=dict(env, GITHUB_OUTPUT=str(output)),
             text=True, capture_output=True)
 
+    def test_compressed_image_roundtrip(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "scripts").mkdir()
+            (root / "board" / "mars").mkdir(parents=True)
+            (root / "board" / "mars" / "profile.conf").write_text(
+                "OUTPUT_ROOT=build\nIMAGE_BASENAME=test\n")
+            (root / "scripts" / "compress-image.sh").write_bytes(
+                (REPO / "scripts" / "compress-image.sh").read_bytes())
+            image_dir = root / "build" / "mars" / "image"
+            image_dir.mkdir(parents=True)
+            image = image_dir / "test.img"
+            image.write_bytes(b"header" + bytes(1024 * 1024))
+            result = subprocess.run(["bash", str(root / "scripts" / "compress-image.sh"), "mars"],
+                                    capture_output=True, text=True, check=True)
+            compressed = image.with_name(image.name + ".xz")
+            self.assertIn(str(compressed), result.stdout)
+            self.assertEqual(subprocess.check_output(["xz", "-dc", str(compressed)]), image.read_bytes())
+            subprocess.run(["sha256sum", "-c", compressed.name + ".sha256"],
+                           cwd=image_dir, check=True, capture_output=True)
+
     def test_build_workflow_assets(self):
         job = self.job("build.yml", "publish")
         for board, staged in (("mars", ["mars"]), ("all", ["mars", "visionfive2"])):

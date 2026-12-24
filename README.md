@@ -142,6 +142,8 @@ cd image
 sha256sum -c jh7110-desktop-mars-8g.img.xz.sha256
 ~~~
 
+镜像已使用 XZ 压缩；构建改为高压缩率模式，内核包、U-Boot、DTB 等文件仍保留在同一个 Artifact 中。下载大小取决于实际系统内容，解压后的镜像大小不变。
+
 VisionFive 2 使用 jh7110-desktop-vf2-8g.img.xz，Mars 使用 jh7110-desktop-mars-8g.img.xz。不要把 VisionFive 2 镜像刷到 Mars，也不要把 Mars 镜像刷到 VisionFive 2。
 
 ## 烧录到 TF 卡
