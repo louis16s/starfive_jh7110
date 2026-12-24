@@ -1,0 +1,13 @@
+name: Build both JH7110 boards
+on:
+  push:
+    branches: [codex/build-1cb340d]
+permissions:
+  contents: write
+jobs:
+  images:
+    uses: ./.github/workflows/build.yml
+    with:
+      board: all
+      build_type: release
+      publish_release: false
