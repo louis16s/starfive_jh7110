@@ -260,6 +260,8 @@ cd image
 sha256sum -c jh7110-desktop-mars-8g.img.xz.sha256
 ~~~
 
+快速构建使用多线程 XZ 级别 1。完整构建和正式发布使用单线程 XZ 级别 9e，压缩耗时更长，解压后的镜像大小相同。每块板的镜像、校验文件、内核包、U-Boot 和 DTB 打包在同一个 Artifact 中。
+
 VisionFive 2 使用 jh7110-desktop-vf2-8g.img.xz，Mars 使用 jh7110-desktop-mars-8g.img.xz。不要把 VisionFive 2 镜像刷到 Mars，也不要把 Mars 镜像刷到 VisionFive 2。
 
 ## 烧录到 TF 卡

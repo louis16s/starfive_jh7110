@@ -352,11 +352,20 @@ class WorkflowTests(unittest.TestCase):
         job = self.jobs["build"]
         self.assertIn("preflight", job["needs"])
         commands = "\n".join(str(step.get("run", "")) for step in job["steps"])
-        self.assertEqual(len(re.findall(r" rootfs$", commands, re.M)), 1)
-        order = ["make gpu-package", " rootfs", "verify-rootfs-login.sh", "make fetch",
-                 "make kernel", " install-kernel", " image", " compress", " manifest"]
-        positions = [commands.index(command) for command in order]
-        self.assertEqual(positions, sorted(positions))
+        # Compare the actual make targets, including commands split over lines.
+        # A shell variable such as "compression" must not count as "compress".
+        order = ["gpu-package", "rootfs", "verify-rootfs-login.sh", "fetch",
+                 "kernel", "install-kernel", "image", "compress", "manifest"]
+        seen = []
+        for line in commands.replace("\\\n", " ").splitlines():
+            line = line.strip()
+            if line.startswith("./scripts/verify-rootfs-login.sh "):
+                seen.append("verify-rootfs-login.sh")
+            elif line.startswith(("make ", "sudo make ")):
+                target = line.split()[-1]
+                if target in order:
+                    seen.append(target)
+        self.assertEqual(seen, order)
         self.assertNotIn("$${{", read(".github/workflows/build.yml"))
         for step in job["steps"]:
             if any(goal in step.get("run", "") for goal in ("make fetch", "make kernel")):

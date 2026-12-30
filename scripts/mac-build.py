@@ -64,9 +64,11 @@ def request(board, target):
     port = os.getenv("JH7110_PROXY_PORT")
     if port is None:
         port = port_file.read_text().strip() if port_file.exists() else "0"
-    fields = [board, target, os.getenv("IMAGE_FORMAT", "xz"), os.getenv("XZ_THREADS", "4"),
-              os.getenv("XZ_PRESET", "1"), os.getenv("BUILD_TYPE", "release"), port]
-    rules = [r"mars|visionfive2", "preview|fast", "xz|raw", "[1-9][0-9]?", "[0-9]",
+    preset = os.getenv("XZ_PRESET", "1")
+    threads = os.getenv("XZ_THREADS", "1" if preset == "9e" else "4")
+    fields = [board, target, os.getenv("IMAGE_FORMAT", "xz"), threads,
+              preset, os.getenv("BUILD_TYPE", "release"), port]
+    rules = [r"mars|visionfive2", "preview|fast", "xz|raw", "[1-9][0-9]?", "[0-9]|9e",
              "debug|release", "[0-9]{1,5}"]
     if not all(re.fullmatch(rule, value) for rule, value in zip(rules, fields)) or int(port) > 65535:
         raise ValueError("invalid board, target, image format, XZ settings, build type or proxy port")

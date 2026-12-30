@@ -1,6 +1,9 @@
 name: Build JH7110 Desktop
 
 on:
+  pull_request:
+    paths:
+      - scripts/compress-image.sh
   workflow_dispatch:
     inputs:
       board:
@@ -81,7 +84,7 @@ jobs:
       # having produced nothing.  Fail here instead.
       - name: Validate board and build type
         env:
-          BOARD: ${{ inputs.board }}
+          BOARD: ${{ inputs.board || 'all' }}
           BUILD_TYPE: ${{ inputs.build_type }}
           PREVIEW_ONLY: ${{ inputs.preview_only }}
           PUBLISH: ${{ inputs.publish_release }}
@@ -164,7 +167,7 @@ jobs:
 
       - name: Verify the actual GTK layout
         env:
-          BOARD: ${{ inputs.board }}
+          BOARD: ${{ inputs.board || 'all' }}
           PREVIEW_ONLY: ${{ inputs.preview_only }}
         run: |
           if [[ "$BOARD" == all && "$PREVIEW_ONLY" == true ]]; then
@@ -373,15 +376,13 @@ jobs:
         env:
           BSP_SOURCE_DATE_EPOCH: ${{ steps.keys.outputs.epoch }}
         run: |
-          preset=6
-          threads=2
+          compression=()
           if [[ "$FAST" == 1 ]]; then
-            preset=1
-            threads=$(nproc)
+            compression=(XZ_PRESET=1 XZ_THREADS="$(nproc)")
           fi
           sudo make BOARD="$BOARD" image
-          sudo make BOARD="$BOARD" XZ_PRESET="$preset" XZ_THREADS="$threads" compress
-          sudo make BOARD="$BOARD" BUILD_TYPE="$BUILD_TYPE" XZ_PRESET="$preset" \
+          sudo make BOARD="$BOARD" "${compression[@]}" compress
+          sudo make BOARD="$BOARD" BUILD_TYPE="$BUILD_TYPE" "${compression[@]}" \
             BSP_SOURCE_DATE_EPOCH="$BSP_SOURCE_DATE_EPOCH" manifest
 
       - name: Upload build artifacts

@@ -157,6 +157,8 @@ class MacBuild(unittest.TestCase):
     def test_request_is_limited_to_build_options(self):
         with patch.object(mac, "CACHE", self.root), patch.dict(os.environ, {}, clear=True):
             self.assertEqual(mac.request("mars", "fast"), ["mars", "fast", "xz", "4", "1", "release", "0"])
+            with patch.dict(os.environ, {"XZ_PRESET": "9e"}):
+                self.assertEqual(mac.request("mars", "fast")[3:5], ["1", "9e"])
             (self.root / "proxy-port").write_text("10808\n")
             self.assertEqual(mac.request("mars", "fast")[-1], "10808")
             os.environ["JH7110_PROXY_PORT"] = "0"

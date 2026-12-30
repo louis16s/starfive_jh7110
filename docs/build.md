@@ -241,8 +241,10 @@ The artifact contains a manifest, checksummed image, packages and boot files.
 Manual dispatch defaults to `fast_build`. Both fast modes use zstd level 3 for
 the PVR runtime package to speed up packing and installation. Tag releases, `publish_release`
 and calls without fast mode use a fresh Debian bootstrap, a full BSP compile
-and xz preset 6. They still verify the pinned PVR download. No hardware result
-is implied by a successful job.
+and single-threaded XZ compression at preset 9e. Quick builds use preset 1
+with multiple threads. Both paths keep the image checksum, kernel packages,
+U-Boot and board DTB in the same artifact and verify the pinned PVR download.
+A successful build still requires verification on the board.
 
 | Input change | Work on the next fast run |
 | --- | --- |

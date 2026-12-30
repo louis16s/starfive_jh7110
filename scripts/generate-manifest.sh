@@ -22,7 +22,7 @@ command -v sha256sum >/dev/null 2>&1 || die "missing sha256sum"
 readonly output_dir="$REPO_ROOT/$OUTPUT_ROOT/$board"
 readonly manifest="$output_dir/build-manifest.txt"
 case "${IMAGE_FORMAT:-xz}" in
-    xz)  image_suffix=img.xz; preset=${XZ_PRESET:-6} ;;
+    xz)  image_suffix=img.xz; preset=$XZ_PRESET ;;
     raw) image_suffix=img; preset=none ;;
     *) die "IMAGE_FORMAT must be xz or raw" ;;
 esac

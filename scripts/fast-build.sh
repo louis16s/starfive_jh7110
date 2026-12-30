@@ -54,6 +54,15 @@ fi
 as_root install-kernel
 make stage-dtb
 as_root image
-as_root compress IMAGE_FORMAT="$image_format" XZ_THREADS="${XZ_THREADS:-$(nproc)}" XZ_PRESET="${XZ_PRESET:-1}"
-as_root manifest IMAGE_FORMAT="$image_format" XZ_PRESET="${XZ_PRESET:-1}"
+preset=${XZ_PRESET:-1}
+threads=${XZ_THREADS:-}
+if [[ -z "$threads" ]]; then
+    if [[ "$preset" == 9e ]]; then
+        threads=1
+    else
+        threads=$(nproc)
+    fi
+fi
+as_root compress IMAGE_FORMAT="$image_format" XZ_THREADS="$threads" XZ_PRESET="$preset"
+as_root manifest IMAGE_FORMAT="$image_format" XZ_PRESET="$preset"
 printf 'Image and SHA-256: %s/%s/image/\n' "$output" "$board"

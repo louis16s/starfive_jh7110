@@ -2,6 +2,7 @@
 """Execute both workflows' release staging and verify their actual asset sets."""
 import hashlib
 import os
+import shutil
 from pathlib import Path
 import subprocess
 import tempfile
@@ -69,6 +70,50 @@ class ReleaseAssets(unittest.TestCase):
             ["bash", "-Eeuo", "pipefail", "-c", self.step(job, "Determine release assets")["run"]],
             cwd=root, env=dict(env, GITHUB_OUTPUT=str(output), PATH=os.environ["PATH"]),
             text=True, capture_output=True)
+
+    def test_compressed_image_roundtrip(self):
+        # Run the actual packaging step against a tiny preassembled image.
+        # Capture the manifest arguments without running sudo or mounting disks.
+        step = self.step(self.job("build.yml", "build"), "Assemble and package image")
+        runner = """
+            nproc() { echo 2; }
+            sudo() {
+                [[ "$1" == make ]] || return 1
+                shift
+                case "${!#}" in
+                    image) return 0 ;;
+                    compress) make "$@" ;;
+                    manifest) printf '%s\\n' "$@" > manifest.args ;;
+                    *) return 1 ;;
+                esac
+            }
+        """
+        for fast, preset, threads in (("0", "9e", "1"), ("1", "1", "2")):
+            with self.subTest(fast=fast), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                for directory in ("board", "configs"):
+                    shutil.copytree(REPO / directory, root / directory)
+                (root / "scripts").mkdir()
+                shutil.copy2(REPO / "scripts/compress-image.sh", root / "scripts")
+                shutil.copy2(REPO / "Makefile", root)
+                image_dir = root / "build/mars/image"
+                image_dir.mkdir(parents=True)
+                image = image_dir / "jh7110-desktop-mars-8g.img"
+                image.write_bytes(b"header" + bytes(1024 * 1024))
+                result = subprocess.run(
+                    ["bash", "-ec", runner + step["run"]], cwd=root, check=True,
+                    env=dict(PATH=os.environ["PATH"], BOARD="mars", FAST=fast,
+                             BUILD_TYPE="release", BSP_SOURCE_DATE_EPOCH="1234"),
+                    capture_output=True, text=True)
+                compressed = image.with_suffix(".img.xz")
+                self.assertIn(f"{compressed.stat().st_size} bytes, xz -{preset} -T{threads}", result.stdout)
+                args = (root / "manifest.args").read_text().splitlines()
+                self.assertIn("manifest", args)
+                self.assertEqual([a for a in args if a.startswith("XZ_PRESET=")],
+                                 ["XZ_PRESET=1"] if fast == "1" else [])
+                self.assertEqual(subprocess.check_output(["xz", "-dc", str(compressed)]), image.read_bytes())
+                subprocess.run(["sha256sum", "-c", compressed.name + ".sha256"],
+                               cwd=image_dir, check=True, capture_output=True)
 
     def test_build_workflow_assets(self):
         job = self.job("build.yml", "publish")
