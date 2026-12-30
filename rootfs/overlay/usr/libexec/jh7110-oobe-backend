@@ -67,7 +67,8 @@ HARDWARE_FILE = os.path.join(STATE_DIR, "hardware.json")
 BOARD_CONF = rooted("/etc/jh7110/board.conf")
 TIMEZONE_FILE = rooted("/etc/timezone")
 LOCALTIME_LINK = rooted("/etc/localtime")
-LOCALE_FILE = rooted("/etc/default/locale")
+# Trixie links /etc/default/locale here. Replacing the link splits PAM and systemd.
+LOCALE_FILE = rooted("/etc/locale.conf")
 KEYBOARD_FILE = rooted("/etc/default/keyboard")
 SSHD_CONFIG = rooted("/etc/ssh/sshd_config.d/90-jh7110.conf")
 ZONEINFO_DIR = rooted("/usr/share/zoneinfo")
@@ -547,7 +548,7 @@ class Backend:
     def set_locale(self, params):
         locale = require_text(params, "locale", "language", max_length=64)
         supported = self.board.get("supported_locales") or []
-        if supported and locale not in supported:
+        if locale not in supported:
             raise SetupError("%s is not one of the languages this image carries" % locale)
         language = params.get("language") or ""
         if not isinstance(language, str):
@@ -560,7 +561,11 @@ class Backend:
         # The wizard asks for one language; LANGUAGE is the list the desktop
         # falls back through, and the chosen locale is the one it should use.
         if not language:
-            language = locale.split(".")[0]
+            tag = locale.split(".")[0]
+            language = (self.board.get("language") if locale == self.board.get("locale") else None)
+            language = language or (tag + ":" + tag.split("_")[0])
+        if not re.fullmatch(r"[A-Za-z0-9_.@-]+(?::[A-Za-z0-9_.@-]+)*", language):
+            raise SetupError("invalid language list")
         write_atomic(
             LOCALE_FILE,
             'LANG="%s"\nLANGUAGE="%s"\nLC_MESSAGES="%s"\n' % (locale, language, locale),
@@ -614,7 +619,9 @@ class Backend:
                 previous = stream.read()
         except OSError:
             previous = None
-        write_atomic(SSHD_CONFIG, SSHD_DROP_IN)
+        unchanged = previous == SSHD_DROP_IN
+        if not unchanged:
+            write_atomic(SSHD_CONFIG, SSHD_DROP_IN)
         if os.path.exists(SSHD):
             result = run([SSHD, "-t"])
             if result.returncode != 0:
@@ -625,22 +632,24 @@ class Backend:
                         os.unlink(SSHD_CONFIG)
                     except OSError:
                         pass
-                else:
+                elif not unchanged:
                     write_atomic(SSHD_CONFIG, previous)
                 raise SetupError(
                     failure_message(result, "the ssh configuration was refused")
                 )
         else:
             log("sshd is not installed; the ssh configuration was not validated")
-        # The switch is one state, so both of its positions have to be applied:
-        # a board whose ssh was turned off by an earlier run of this setup gets
-        # it back by running the setup again, and a state file that said
-        # ssh_enabled while the unit stayed disabled would be a record of what
-        # was asked for rather than of what the machine is.  `--now` is what
-        # makes "on" mean the door is open rather than open after a reboot; on
-        # an ordinary run ssh.service is already enabled by the image and
-        # started after jh7110-prepare made the host keys, so this is a no-op.
-        if os.path.exists(SYSTEMCTL):
+        # Even an already enabled service triggers a full systemd reload
+        # with "enable --now". Only skip it if both the next boot and the
+        # current session are in the requested state with the shipped file.
+        def unit_state(query, expected):
+            result = run([SYSTEMCTL, query, "ssh.service"])
+            return result.returncode == 0 and result.stdout.strip() == expected
+
+        if os.path.exists(SYSTEMCTL) and not (
+            enabled and unchanged and unit_state("is-enabled", "enabled")
+            and unit_state("is-active", "active")
+        ):
             verb = "enable" if enabled else "disable"
             result = run([SYSTEMCTL, verb, "--now", "ssh.service"])
             if result.returncode != 0:

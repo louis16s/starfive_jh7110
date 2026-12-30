@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
-readonly CONFIG_FILE=/etc/jh7110/mirrors.conf
-readonly SOURCES_FILE=/etc/apt/sources.list.d/debian.sources
-readonly SUITE=trixie
+readonly ETC_DIR=${JH7110_ETC:-/etc}
+readonly CONFIG_FILE="$ETC_DIR/jh7110/mirrors.conf"
+readonly SOURCES_FILE="$ETC_DIR/apt/sources.list.d/debian.sources"
+readonly LIST_DIR="$ETC_DIR/apt/mirrors"
 
 die() {
     echo "jh7110-mirror: $*" >&2
@@ -13,38 +14,63 @@ die() {
 [[ -r "$CONFIG_FILE" ]] || die "missing $CONFIG_FILE"
 # shellcheck source=/etc/jh7110/mirrors.conf
 source "$CONFIG_FILE"
-[[ $(id -u) -eq 0 ]] || die "must run as root"
-command -v install >/dev/null 2>&1 || die "install is required"
-command -v curl >/dev/null 2>&1 || die "curl is required"
+readonly SUITE=$JH7110_MIRROR_SUITE
+
+# Build and runtime use the same renderer. Publish complete files atomically,
+# with the deb822 file last, so APT can never see an unfinished mirror list.
+write_file() (
+    local target=$1 temporary_file
+    temporary_file=$(mktemp "$target.XXXXXXXX")
+    trap 'rm -f "$temporary_file"' EXIT
+    cat > "$temporary_file"
+    chmod 0644 "$temporary_file"
+    mv -f "$temporary_file" "$target"
+)
 
 write_sources() {
-    local debian_primary=$1
-    local debian_fallback=$2
-    local security_primary=$3
-    local security_fallback=$4
-    local temporary_file
+    local debian_uri security_uri
+    [[ "$ETC_DIR" != /etc || $EUID -eq 0 ]] || die "must run as root"
+    install -d -m 0755 "$(dirname "$SOURCES_FILE")" "$LIST_DIR"
+    case "$mode" in
+        auto)
+            # APT reads two URIs as two archives. Its mirror transport instead
+            # tries the lowest priority number first and retries failed files.
+            printf '%s\tpriority:1\n%s\tpriority:2\n' \
+                "$JH7110_MIRROR_DEBIAN_CN" "$JH7110_MIRROR_DEBIAN_OFFICIAL" \
+                | write_file "$LIST_DIR/jh7110-debian.list"
+            # Prefer upstream for time-sensitive security updates.
+            printf '%s\tpriority:1\n%s\tpriority:2\n' \
+                "$JH7110_MIRROR_SECURITY_OFFICIAL" "$JH7110_MIRROR_SECURITY_CN" \
+                | write_file "$LIST_DIR/jh7110-security.list"
+            debian_uri=mirror+file:/etc/apt/mirrors/jh7110-debian.list
+            security_uri=mirror+file:/etc/apt/mirrors/jh7110-security.list
+            ;;
+        mainland)
+            debian_uri=$JH7110_MIRROR_DEBIAN_CN
+            security_uri=$JH7110_MIRROR_SECURITY_CN
+            ;;
+        official)
+            debian_uri=$JH7110_MIRROR_DEBIAN_OFFICIAL
+            security_uri=$JH7110_MIRROR_SECURITY_OFFICIAL
+            ;;
+    esac
 
-    temporary_file=$(mktemp)
-    trap 'rm -f "$temporary_file"' RETURN
-    cat > "$temporary_file" <<EOF
+    write_file "$SOURCES_FILE" <<EOF
+# jh7110-mirror $mode
 Types: deb
-URIs: $debian_primary $debian_fallback
-Suites: $SUITE
+URIs: $debian_uri
+Suites: $SUITE $SUITE-updates
 Components: main contrib non-free-firmware
 Architectures: riscv64
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 
 Types: deb
-URIs: $security_primary $security_fallback
+URIs: $security_uri
 Suites: ${SUITE}-security
 Components: main contrib non-free-firmware
 Architectures: riscv64
 Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
 EOF
-    install -d -m 0755 "$(dirname "$SOURCES_FILE")"
-    install -o root -g root -m 0644 "$temporary_file" "$SOURCES_FILE"
-    trap - RETURN
-    rm -f "$temporary_file"
 }
 
 mirror_reachable() {
@@ -55,10 +81,13 @@ mirror_reachable() {
 }
 
 show_status() {
+    if [[ -f "$SOURCES_FILE" ]]; then
+        awk '/^# jh7110-mirror / { print "mode=" $3 } /^URIs: / { print }' "$SOURCES_FILE"
+    fi
     printf 'Debian mainland mirror: %s\n' "$JH7110_MIRROR_DEBIAN_CN"
     printf 'Debian official fallback: %s\n' "$JH7110_MIRROR_DEBIAN_OFFICIAL"
     printf 'Security mainland mirror: %s\n' "$JH7110_MIRROR_SECURITY_CN"
-    printf 'Security official fallback: %s\n' "$JH7110_MIRROR_SECURITY_OFFICIAL"
+    printf 'Security official mirror: %s\n' "$JH7110_MIRROR_SECURITY_OFFICIAL"
     if mirror_reachable "$JH7110_MIRROR_DEBIAN_CN" "$SUITE" \
         && mirror_reachable "$JH7110_MIRROR_SECURITY_CN" "${SUITE}-security"; then
         echo "mainland_status=reachable"
@@ -70,31 +99,10 @@ show_status() {
 [[ $# -le 1 ]] || die "usage: $0 [auto|mainland|official|status]"
 mode=${1:-auto}
 case "$mode" in
-    auto)
-        # APT receives both URIs in priority order and can fall back if the
-        # first endpoint later becomes unavailable.
-        write_sources \
-            "$JH7110_MIRROR_DEBIAN_CN" "$JH7110_MIRROR_DEBIAN_OFFICIAL" \
-            "$JH7110_MIRROR_SECURITY_CN" "$JH7110_MIRROR_SECURITY_OFFICIAL"
+    auto|mainland|official)
+        write_sources
+        echo "APT mirror mode: $mode"
         ;;
-    mainland)
-        write_sources \
-            "$JH7110_MIRROR_DEBIAN_CN" "$JH7110_MIRROR_DEBIAN_OFFICIAL" \
-            "$JH7110_MIRROR_SECURITY_CN" "$JH7110_MIRROR_SECURITY_OFFICIAL"
-        ;;
-    official)
-        write_sources \
-            "$JH7110_MIRROR_DEBIAN_OFFICIAL" "$JH7110_MIRROR_DEBIAN_CN" \
-            "$JH7110_MIRROR_SECURITY_OFFICIAL" "$JH7110_MIRROR_SECURITY_CN"
-        ;;
-    status)
-        show_status
-        ;;
-    *)
-        die "unknown mode: $mode"
-        ;;
+    status) show_status ;;
+    *) die "unknown mode: $mode" ;;
 esac
-
-if [[ "$mode" != status ]]; then
-    echo "APT mirror order updated: $mode (mainland first with official fallback)"
-fi

@@ -7,9 +7,21 @@ systemd 默认目标为 graphical.target。Weston 保留为手动测试会话。
 ## Mars 显示设备树
 
 锁定的 6.12 Mars DTS 仅包含 common.dtsi，显示、HDMI、GPU 节点原本关闭。
-`dts/mars/desktop.dts` 包含原 Mars DTS，仅增加图形节点配置；保留 Mars
+`dts/mars/desktop.dts` 包含原 Mars DTS，增加显示、GPU 和 HDMI 音频配置；保留 Mars
 Ethernet PHY、PCIe、USB、电源和板型信息。DC endpoint 1 与 HDMI 互连。
 6.12 HDMI 驱动要求 HPD GPIO 和电源属性，不能仅将 status 改成 okay。
+
+### HDMI 音频
+
+[Milk-V Mars 硬件资料](https://milkv.io/docs/mars/getting-started/hardware)中的
+V1.11 和 V1.21 原理图第 7 页均显示 U2 通过 R10 向 GPIO4 提供 12.288 MHz
+主时钟。Mars 设备树把这个引脚设为 MCLK 输入，用 I2STX0 向片内 HDMI
+发送器提供音频。构建会检查最终 DTB 中的时钟频率、主从关系、DMA 控制器、
+CPU 和 codec 两端的引用，并核对内核包与启动分区使用同一份板级 DTB。
+
+连接带扬声器的 HDMI 显示器后，运行 `aplay -l` 和 `wpctl status`。
+确认 HDMI 声卡和输出设备均可见，再在音量设置中选中该设备，低音量运行
+`speaker-test -c 2 -t wav -l 1`。分别验证热插拔后的画面和左右声道。
 
 ### CMA 预留区
 
@@ -44,8 +56,8 @@ PowerVR 字样并不能确认设备可用。枚举成功后仍需运行实际渲
 
 构建检查 DRM、Verisilicon、HDMI 和 IMG Rogue 必须启用。工程从
 `sources.lock` 中固定的 StarFive `img-gpu-powervr-bin-1.19.6345021.tar.gz`
-生成 `jh7110-pvr-rogue_1.19.6345021-3_riscv64.deb`，构建时校验归档
-SHA256，并通过 dpkg 安装 firmware、PVR userspace 和 Vulkan ICD。厂商归档
+生成 `jh7110-pvr-rogue_1.19.6345021-4_riscv64.deb`，构建时校验归档
+SHA256，并通过 dpkg 安装 firmware、PVR userspace、Vulkan 和 OpenCL ICD。厂商归档
 里的 `rc.pvr` 不安装：它加载的是已废弃的 `drm_starfive`，实际入口是
 `jh7110-pvr.service`。用户已确认该 GPU 包具备镜像分发许可；包内 `SOURCE` 文件仍
 记录来源、版本、哈希和授权说明，便于审计。
@@ -62,8 +74,7 @@ SHA256，并通过 dpkg 安装 firmware、PVR userspace 和 Vulkan ICD。厂商�
 在桌面终端运行 `jh7110-test-graphics`，保存完整输出。它检查 PVR 内核
 模块、firmware、DRM 节点、HDMI 状态与模式、Vulkan、EGL 和 OpenGL。
 `drm_info` 成功和 `/dev/dri/card0` 存在只能说明 DRM 路径存在，必须核对
-Vulkan device 和 GL renderer，不能把 llvmpipe 当作 GPU 通过。只有
-Vulkan 报出软件渲染或没有 PowerVR 证据时才算 GPU 失败，其余判定见文末。
+Vulkan device 和 GL renderer，不能把 llvmpipe 当作 GPU 通过。Vulkan 枚举、可选的 EGL 绘制和显示连接分别判定。
 
 黑屏时从串口查看 `journalctl -b -u lightdm` 和
 `journalctl -b -k`，关注 drm/hdmi/pvr、deferred probe 和电源错误。
@@ -79,31 +90,41 @@ root 不能从图形界面登录。没有写入任何固定默认密码。没有
 详见 [首次启动](first-boot.md) 和 [设置向导](oobe.md)；`jh7110-prepare`
 可以随时重跑，重新初始化机器。
 
-## 2026-09-12 审查后的默认策略
+## 使用 PowerVR
 
-PVR 包保留厂商专用库，删除其旧 Vulkan loader 和通用 GLES SONAME
-链接，让 Debian 的 Vulkan loader 与 GLVND 管理系统入口。Vulkan 检测
-通过 `VK_DRIVER_FILES` 和兼容变量 `VK_ICD_FILENAMES` 只选择 IMG ICD。
-普通 OpenGL/EGL 应用仍需要与厂商 DDK 相容的 Mesa 集成；安装 PVR 包
-不能证明 Debian Mesa 已具备硬件加速。
+镜像使用 Debian 的 Vulkan 和 OpenCL 加载器。`jh7110-gpu` 只在要运行的
+进程里选择 IMG 驱动。串口或 SSH 中可以先运行以下检查。
 
-核对锁定归档（`img-gpu-powervr-bin-1.19.6345021.tar.gz`）里每个
-`.so` 的 SONAME 与 NEEDED 得到两点结论：归档的 `target/usr/lib`
-**完全没有 EGL 运行库**（只有 `staging/usr/lib/libIMGeglsup.a` 静态库
-和头文件），所以这块板子上没有可供 GLVND 加载的厂商 EGL，硬件
-GLES 路径不可达；而 `libVK_IMG.so` 的 SONAME 是 `libVK_IMG.so.1`，
-NEEDED 只有 `libsrv_um`/`libusc`/`libufwriter`/`libdrm`/libc，不依赖
-被删除的 `libvulkan.so*`，因此删除厂商 loader 不会破坏 Vulkan ICD。
-硬件路径只剩 Vulkan（`libVK_IMG.so`）与 OpenCL（`libPVROCL.so`）。
+~~~sh
+jh7110-test-graphics --headless
+jh7110-gpu vulkan
+jh7110-gpu opencl
+~~~
 
-mmdebstrap 会写入 `Apt::Install-Recommends false`，而构建脚本没有
-覆盖它，所以镜像里的 Mesa 软件栈完全由硬依赖保证。按快照索引计算
-的依赖闭包（1278 个包）包含 `libegl1`、`libegl-mesa0`、`libglx-mesa0`、
-`libglvnd0`、`libgl1-mesa-dri`、`libgles2`、`libgbm1`、`libvulkan1`。
-`scripts/build-rootfs.sh` 现在在打包前断言这些运行库和 `swrast_dri.so`、
-`kms_swrast_dri.so` 存在且非空，并核对 GPU 包的
-`/etc/vulkan/icd.d/icdconf.json` 与 `/usr/lib/libVK_IMG.so`，避免快照
-更新或打包回退后交付一个没有 GL/EGL 的桌面镜像。
+Vulkan 需要显示 PowerVR 设备。OpenCL 需要列出具体设备，单独的平台名
+不能证明计算可用。可以在 `vulkan` 或 `opencl` 后面追加待测程序和参数。
+
+### 可选 EGL/GLES
+
+锁定的 DDK 缺少通用 EGL 运行库。`make pvr-mesa` 用
+[StarFive Buildroot 的 Mesa 补丁集](https://github.com/starfive-tech/buildroot/tree/70e7c10de57195237ee4ae95f3c87637a39429b0/package/mesa3d)
+及校验过的 Mesa 22.1.3 构建单独扩展。也可以运行 **Build optional JH7110 PowerVR Mesa**
+工作流。将 `build/pvr-mesa/` 下的包和校验文件复制到板上，在同一目录运行以下命令。
+
+~~~sh
+sha256sum -c jh7110-pvr-mesa_22.1.3-1_riscv64.deb.sha256
+sudo apt install ./jh7110-pvr-mesa_22.1.3-1_riscv64.deb
+jh7110-gpu egl
+~~~
+
+该包依赖 `jh7110-pvr-rogue (= 1.19.6345021-4)`。它安装在 `/opt/jh7110/pvr`
+下，保留系统 GLVND、Mesa 和 LightDM 配置。`jh7110-gpu egl` 会建立离屏
+EGL 上下文、编译 GLES 着色器、绘制三角形并检验内部和外部像素。
+驱动初始化失败、像素不符或使用软件渲染器都会返回非零。硬件通过后，
+可以用 `jh7110-gpu egl 程序 参数` 试用支持 EGL 的应用。GLX 应用不会因此
+切换为硬件渲染。只在需要验证的程序上使用这一旧版厂商兼容栈。
+
+### XFCE 默认设置
 
 X11 保留 modesetting 的软件显示路径，并默认关闭 XFWM 合成，减少
 窗口移动与重绘的额外合成开销。内存交换采用 LZ4 zram，逻辑容量为
@@ -121,21 +142,9 @@ X11 保留 modesetting 的软件显示路径，并默认关闭 XFWM 合成，减
 | `shading` 各档 | 11–19 FPS | 16–24 FPS |
 | `texture` 各档 | 25–33 FPS | 39–52 FPS |
 
-两点结论：
-
-- **合成开销是普通绘制的十倍量级。** 1080p 下模糊场景 520 ms 一帧，
-  而纹理场景 31–40 ms。打开合成的桌面会掉到个位数帧率。
-- **降分辨率是唯一还能拿到明显收益的旋钮**，但它救不了合成。720p 的
-  像素数只有 1080p 的 44%，总分 13→22（约 1.7 倍），可合成场景仍然是
-  5 和 9 FPS——一样不能用。两个杠杆互相独立：合成必须关，分辨率是
-  可选项。
-
-同一批测量也排除了几个常见猜测：4 个 U74 核都跑在内核默认的
-`schedutil` 上且空闲即 1.5 GHz（最高频），`free` 显示 7978 MiB 里可用
-7749 MiB，**zram 一次都没被写过**（`/sys/block/zram0/mm_stat` 全零）。
-所以内存、交换和调频都不是这台板子的瓶颈，调整它们的收益是零；瓶颈是
-llvmpipe 的填充率——这是厂商归档不提供 EGL 运行库的直接后果（见上文），
-不是可以调参绕开的东西。
+这是原版 X11 软件渲染栈的历史数据。降低分辨率可减少像素填充开销，
+实际帧率因显示模式、应用和驱动而异。新扩展的性能需在相同板型和模式下
+单独测试。不要用这些历史分数估算硬件加速收益。
 
 图形诊断在没有 HDMI 连接、缺少任一 GPU 固件、缺少检测命令，
 或 Vulkan 报软件渲染 / 没有 PowerVR 证据时返回失败；无相关 dmesg 行

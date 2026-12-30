@@ -174,7 +174,7 @@ Stable BSP GPU package responsibilities:
 
 * match the StarFive PVR kernel module to the exact kernel build;
 * install firmware in `/lib/firmware` with checksums;
-* install EGL/GLES/GBM/Vulkan ICD files through dpkg or a documented external package;
+* use Debian loaders with IMG Vulkan and OpenCL ICDs and a separate opt-in EGL/GLES package;
 * provide an explicit renderer/version report;
 * fail or WARN when only llvmpipe is active.
 
@@ -192,7 +192,7 @@ The proprietary input gate is evaluated before packaging. If redistribution is d
 The rootfs is generated from Debian Trixie `riscv64` using a pinned snapshot and deb822 sources:
 
 * Debian main, contrib/non-free-firmware only when required and documented.
-* Debian security snapshot.
+* Debian security updates via the signed runtime archive. The build uses the main archive snapshot.
 * No copied vendor rootfs.
 * `systemd`, NetworkManager, SSH, sudo, journald, udev, dbus, polkit, locales and PipeWire/WirePlumber as normal packages.
 * `zh_CN.UTF-8` and `en_US.UTF-8` generated explicitly.
@@ -207,7 +207,7 @@ Initial image layout is GPT with a board-independent partition contract:
 
 | Partition | Suggested size | Filesystem | Purpose |
 | --- | ---: | --- | --- |
-| p1 | 512 MiB | FAT32 | U-Boot-visible boot files, DTBs, kernels, initrds |
+| p1 | 256 MiB | FAT32 | U-Boot-visible boot files, DTBs, kernels, initrds |
 | p2 | remaining image | ext4 | Debian rootfs |
 
 The image file is intentionally not sized to 8GB RAM. It has a minimum build size and supports larger target media. `growpart` and `resize2fs` run once by `jh7110-prepare.service`, which records
@@ -273,32 +273,36 @@ the hardware report.
 
 ## CI and reproducibility
 
-GitHub Actions will use an x86_64 Ubuntu runner and cache source archives, ccache, cross tools and Debian packages. Every job records:
+The [fast build](build.md) separates two reusable inputs. A pristine
+Debian base is shared between boards. It contains the locked package set
+and generated locales before applying the overlay. The board-specific BSP
+cache contains the exact kernel, DTB, .deb packages, OpenSBI and U-Boot
+outputs. The compiler cache is a fallback for changed BSP inputs. Each
+image has its own working tree for account checks, boot configuration,
+initramfs and filesystem assembly. A published build regenerates both layers.
 
-* repository/ref/commit for every source;
-* Debian Release metadata hashes and snapshot URLs;
-* compiler/tool versions;
-* board profile and kernel config hash;
-* build command and environment summary;
-* license gate result;
-* build logs and artifact SHA-256.
+GitHub Actions builds on Ubuntu 24.04 x86_64. On Apple Silicon, the same
+Make targets run in a private Debian 13 ARM64 guest. The guest gets the
+repository history and the tracked working-tree diff on read-only media.
+It returns the selected board's files on a virtio serial port. The host
+checks the manifest and image checksum before exposing the result.
 
-Every payload build is timestamp-pinned, so two builds of the same commit
-produce identical bytes and a published digest can be checked by rebuilding it
-rather than by trusting the manifest. `scripts/lib/build-timestamps.sh` derives
-`SOURCE_DATE_EPOCH` from the commit date — the same value the manifest records
-as `source_date_epoch` — and exports `KBUILD_BUILD_TIMESTAMP` along with
-`KBUILD_BUILD_USER`/`KBUILD_BUILD_HOST`. U-Boot formats its version string from
-the epoch; the kernel stamps its built-in initramfs cpio with it, and without
-the user/host overrides it would take those from `whoami`/`uname -n`, which put
-the CI runner's hostname inside every released kernel banner. One timestamp
-sits outside those switches: binman has no `SOURCE_DATE_EPOCH` handling and lets
-`-t` on mkimage stamp the FIT's `/timestamp` property from the input file's
-mtime, so `scripts/build-uboot.sh` rewrites that property afterwards. The
-rewrite is an in-place, size-preserving four-byte overwrite — the FIT's image
-data follows the device tree, so repacking the blob the way `fdtput` does would
-move that data and invalidate every data-offset in the file — and it refuses to
-write unless exactly those four bytes change.
+The manifest records the commit, tracked patch digest, selected board,
+Debian snapshot, BSP and image timestamps, and artifact hashes. Check
+`sources.lock` for upstream revisions. Equal inputs make the kernel, driver
+and firmware payloads comparable across runs. Filesystem layout and generated
+state can still change the disk image digest.
+
+`scripts/lib/build-timestamps.sh` exports `SOURCE_DATE_EPOCH`,
+`KBUILD_BUILD_TIMESTAMP`, `KBUILD_BUILD_USER` and `KBUILD_BUILD_HOST`.
+Fast builds and CI take the BSP epoch from the last change to its build
+inputs. The ESWIN Wi-Fi makefile normally embeds the clock in its compiler
+flags. The Kbuild include supplies the kernel's timestamp only in that
+directory. This also lets ccache match the objects across runs.
+
+U-Boot derives its version from the epoch. The pinned binman still uses
+the input mtime for the FIT root `/timestamp`. The build adjusts only that
+four-byte field in place to preserve offsets into the external image data.
 
 The initrd is the one payload that comes from a tool of the distribution's
 rather than from the kernel's own build: `mkinitramfs` normalises the mtimes it

@@ -4,6 +4,7 @@ trap 'echo "FAIL: verify-existing-image line $LINENO" >&2' ERR
 repo=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$repo"
 [[ $(id -u) == 0 ]] || { echo 'Linux root required' >&2; exit 1; }
+mkdir -p "$repo/build"
 audit=$(mktemp -d "$repo/build/.verify.XXXXXX")
 loop=
 cleanup() {
@@ -19,7 +20,7 @@ bash scripts/build-gpu-package.sh mars
 source configs/common.conf
 mmdebstrap --mode=root --architectures=riscv64 --variant=minbase \
     --keyring=/usr/share/keyrings/debian-archive-keyring.gpg \
-    --include=systemd-sysv --aptopt='Acquire::Check-Valid-Until "false"' \
+    --include=systemd-sysv,initramfs-tools,kmod,libdrm2,libstdc++6,libvulkan1,ocl-icd-libopencl1 --aptopt='Acquire::Check-Valid-Until "false"' \
     --aptopt='Acquire::Retries "3"' trixie "$audit/minimal" "$DEBIAN_SNAPSHOT"
 ls -ld "$audit/minimal/lib" "$audit/minimal/bin" "$audit/minimal/sbin"
 gpu=(build/mars/packages/jh7110-pvr-rogue_*.deb)

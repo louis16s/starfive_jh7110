@@ -3,6 +3,7 @@ ca-certificates
 debian-archive-keyring
 cloud-guest-utils
 dbus
+dbus-user-session
 e2fsprogs
 locales
 kbd
@@ -14,6 +15,10 @@ kbd
 # that from being something the first boot of a board has to discover.
 login
 network-manager
+wpasupplicant
+wireless-regdb
+iw
+rfkill
 openssh-server
 parted
 polkitd
@@ -41,6 +46,7 @@ slirp4netns
 uidmap
 fuse-overlayfs
 initramfs-tools
+zstd
 usbutils
 wireguard-tools
 
@@ -48,6 +54,9 @@ wireguard-tools
 alsa-utils
 bluez
 pipewire
+pipewire-alsa
+rtkit
 pipewire-pulse
+libspa-0.2-bluetooth
 pulseaudio-utils
 wireplumber

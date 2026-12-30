@@ -152,6 +152,14 @@ log-call uuidgen "$@"
 printf '11111111-2222-3333-4444-555555555555\n'
 STUB
 
+cat > "$sandbox/bin/locale" <<'STUB'
+#!/usr/bin/env bash
+printf 'C\nzh_CN.utf8\n'
+if [[ "${TEST_LOCALES_COMPLETE:-0}" == 1 ]]; then
+    printf 'en_US.utf8\n'
+fi
+STUB
+
 cat > "$sandbox/bin/locale-gen" <<'STUB'
 #!/usr/bin/env bash
 log-call locale-gen "$@"
@@ -291,7 +299,7 @@ find "$sandbox/run/sshd" -maxdepth 0 -perm 0755 > /dev/null \
     || fail 'the NVMe host id was not generated'
 grep -q '^nvme \[gen-hostnqn\]$' <<< "$(calls)" \
     || fail "nvme was not asked for a host NQN: $(calls)"
-grep -q '^locale-gen \[zh_CN.UTF-8\] \[en_US.UTF-8\]$' <<< "$(calls)" \
+grep -q '^locale-gen$' <<< "$(calls)" \
     || fail "the supported locales were not generated: $(calls)"
 grep -q '^update-locale' <<< "$(calls)" || fail 'the default locale was not set'
 grep -q '^resize2fs \[' <<< "$(calls)" || fail 'the root filesystem was not grown'
@@ -317,6 +325,20 @@ grep -q '^systemd-machine-id-setup$' <<< "$(calls)" \
 grep -qE '^(nvme|uuidgen)' <<< "$(calls)" \
     && fail 'the NVMe identity was generated a second time'
 [[ -f "$sandbox/state/prepare.done" ]] || fail 'a repeated run did not mark itself done'
+
+# A recovery run should repair identities without replacing personal settings.
+: > "$sandbox/state/oobe.done"
+printf 'my-board\n' > "$sandbox/etc/hostname"
+printf 'Etc/UTC\n' > "$sandbox/etc/timezone"
+ln -sfn /usr/share/zoneinfo/Etc/UTC "$sandbox/etc/localtime"
+: > "$sandbox/calls.log"
+TEST_LOCALES_COMPLETE=1 run_prepare >/dev/null 2>&1 || fail 'recovery run failed'
+grep -qE '^(locale-gen|update-locale|hostnamectl)' <<< "$(calls)" \
+    && fail 'recovery regenerated locales or reset user settings'
+[[ $(cat "$sandbox/etc/hostname") == my-board && $(cat "$sandbox/etc/timezone") == Etc/UTC \
+    && $(readlink "$sandbox/etc/localtime") == /usr/share/zoneinfo/Etc/UTC ]] \
+    || fail 'recovery overwrote completed setup'
+rm -f "$sandbox/state/oobe.done"
 
 # A partition that already fills its disk makes growpart exit 1, which is the
 # ordinary case on the second boot rather than a failure.

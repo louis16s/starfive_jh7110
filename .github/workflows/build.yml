@@ -24,6 +24,16 @@ on:
         options:
           - release
           - debug
+      preview_only:
+        description: Check the desktop UI and save setup screenshots without building images
+        required: false
+        default: false
+        type: boolean
+      fast_build:
+        description: Reuse matching Debian and BSP outputs, use faster compression
+        required: false
+        default: true
+        type: boolean
       publish_release:
         description: Publish a GitHub Release after a successful release build
         required: true
@@ -41,6 +51,10 @@ on:
         required: false
         default: release
         type: string
+      fast_build:
+        required: false
+        default: false
+        type: boolean
       publish_release:
         required: false
         default: false
@@ -69,6 +83,8 @@ jobs:
         env:
           BOARD: ${{ inputs.board }}
           BUILD_TYPE: ${{ inputs.build_type }}
+          PREVIEW_ONLY: ${{ inputs.preview_only }}
+          PUBLISH: ${{ inputs.publish_release }}
         run: |
           set -Eeuo pipefail
           case "$BOARD" in
@@ -85,6 +101,10 @@ jobs:
               exit 1
               ;;
           esac
+          if [[ "${PREVIEW_ONLY:-}" == true && "${PUBLISH:-}" == true ]]; then
+            echo "Choose either a UI preview or a release" >&2
+            exit 2
+          fi
           echo "building board=$BOARD build_type=${BUILD_TYPE:-release}"
 
       - name: Checkout
@@ -96,7 +116,8 @@ jobs:
         # package list or a unit file.
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-yaml
+          sudo apt-get install -y --no-install-recommends python3-yaml shellcheck rsync \
+            python3-gi gir1.2-gtk-3.0 xvfb xauth fonts-noto-cjk adwaita-icon-theme librsvg2-common
 
       - name: Check the workflow files parse
         run: |
@@ -136,124 +157,32 @@ jobs:
           ./scripts/validate-profile.sh visionfive2
           ./scripts/validate-profile.sh mars
 
-      # The ways a board ends up with no way in: /bin/login is not in the
-      # manifest, the ssh drop-in no longer refuses root, the first-boot script
-      # lost the host keys, or a board was given the other board's name.
-      - name: Check the console and ssh are wired up
-        run: python3 tests/test-console-and-ssh.py
-
-  # A rootfs takes minutes; the kernel, U-Boot and the image together take the
-  # better part of an hour.  Everything that can be checked with only a rootfs -
-  # that /bin/login is in it, that sshd is there and enabled, that the board's
-  # own name is in it - is checked here, on its own machine, and the build waits
-  # for it: a missing login prompt is then minutes away rather than an hour.
-  rootfs-smoke:
-    name: Rootfs smoke (${{ matrix.board }})
-    needs: preflight
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        board: ${{ fromJSON(inputs.board == 'visionfive2' && '["visionfive2"]' || inputs.board == 'mars' && '["mars"]' || '["visionfive2","mars"]') }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      # The PVR payload is what the GPU package is built from, and the rootfs
-      # installs that package; restoring it here is what keeps this job from
-      # downloading it again for every run.  Nothing else the build needs is
-      # fetched: the kernel, U-Boot and OpenSBI sources are not inputs to a
-      # rootfs.
-      - name: Restore locked PVR payload cache
-        id: pvr-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: sources/gpu
-          key: ubuntu-24.04-${{ matrix.board }}-pvr-${{ hashFiles('sources.lock') }}
-
-      - name: Install host dependencies
+      - name: Validate source pins and run all host regressions
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            binfmt-support debian-archive-keyring mmdebstrap mount \
-            qemu-user-static rsync util-linux xz-utils
-          sudo update-binfmts --enable
+          OFFLINE=1 make verify-sources
+          make test
 
-      - name: Build PVR GPU package
-        run: make BOARD=${{ matrix.board }} BUILD_TYPE=${{ inputs.build_type || 'release' }} gpu-package
-
-      - name: Save locked PVR payload cache
-        if: ${{ !cancelled() && steps.pvr-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v5
-        with:
-          path: sources/gpu
-          key: ${{ steps.pvr-cache.outputs.cache-primary-key }}
-
-      - name: Build Debian Trixie rootfs
-        run: sudo make BOARD=${{ matrix.board }} BUILD_TYPE=${{ inputs.build_type || 'release' }} rootfs
-
-      # The same questions the build asks from inside the chroot, asked of the
-      # tree afterwards - and the ones it cannot ask there, like whether the
-      # image ships a machine id or a host key that belong to one board only.
-      - name: Check the rootfs can be logged into
-        run: ./scripts/verify-rootfs-login.sh ${{ matrix.board }}
-
-  build:
-    name: ${{ matrix.board }}
-    needs: [preflight, rootfs-smoke]
-    runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        board: ${{ fromJSON(inputs.board == 'visionfive2' && '["visionfive2"]' || inputs.board == 'mars' && '["mars"]' || '["visionfive2","mars"]') }}
-    env:
-      BUILD_TYPE: ${{ inputs.build_type || 'release' }}
-      USE_CCACHE: '1'
-      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
-      CCACHE_BASEDIR: ${{ github.workspace }}
-      CCACHE_COMPILERCHECK: content
-      CCACHE_MAXSIZE: 1G
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v5
-
-      - name: Cache locked source checkouts
-        id: sources-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: sources
-          key: ${{ runner.os }}-${{ matrix.board }}-sources-${{ hashFiles('sources.lock') }}
-
-      - name: Restore compiler cache
-        id: compiler-cache
-        uses: actions/cache/restore@v5
-        with:
-          path: ${{ env.CCACHE_DIR }}
-          # The board belongs in the key: the two matrix jobs run concurrently
-          # and would otherwise compute one identical key, so whichever saved
-          # second lost the race and failed, and each board restored the other
-          # board's compiler cache.
-          key: ubuntu-24.04-${{ runner.arch }}-ccache-v1-${{ matrix.board }}-${{ inputs.build_type }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            ubuntu-24.04-${{ runner.arch }}-ccache-v1-${{ matrix.board }}-${{ inputs.build_type }}-
-
-      - name: Install host dependencies
+      - name: Verify the actual GTK layout
+        env:
+          BOARD: ${{ inputs.board }}
+          PREVIEW_ONLY: ${{ inputs.preview_only }}
         run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            bc bison binfmt-support build-essential ccache cifs-utils \
-            debhelper debhelper-compat device-tree-compiler dosfstools dwarves \
-            e2fsprogs flex gdisk debian-archive-keyring \
-            initramfs-tools libelf-dev libgnutls28-dev libncurses-dev libssl-dev \
-            mmdebstrap mount qemu-user-static rsync shellcheck \
-            gcc-riscv64-linux-gnu python3-yaml swig u-boot-tools \
-            util-linux xz-utils
-          sudo update-binfmts --enable
-          ccache --zero-stats
-          ccache --show-config
+          if [[ "$BOARD" == all && "$PREVIEW_ONLY" == true ]]; then
+            ./build.sh all preview
+          elif [[ "$BOARD" == mars ]]; then
+            make BOARD=mars preview
+          else
+            make BOARD=visionfive2 preview
+          fi
 
-      - name: Validate profile and lock
-        run: make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" check
+      - name: Upload UI previews
+        if: inputs.preview_only
+        uses: actions/upload-artifact@v6
+        with:
+          name: jh7110-setup-previews
+          path: build/previews/*/*.png
+          if-no-files-found: error
+          compression-level: 0
 
       # Every shell file the image ships or the build runs, named one by one:
       # a glob over the overlay would quietly skip a script whose name changes,
@@ -264,10 +193,10 @@ jobs:
             board/*/profile.conf build.sh packages/gpu/postinst packages/gpu/initramfs-hook \
             scripts/*.sh scripts/lib/*.sh \
             rootfs/overlay/usr/bin/jh7110-diagnostics \
+            rootfs/overlay/usr/bin/jh7110-gpu \
             rootfs/overlay/usr/bin/jh7110-ha \
             rootfs/overlay/usr/bin/jh7110-info \
             rootfs/overlay/usr/bin/jh7110-test-graphics \
-            rootfs/overlay/usr/bin/jh7110-welcome \
             rootfs/overlay/usr/lib/jh7110/common.sh \
             rootfs/overlay/usr/lib/jh7110/homeassistant.sh \
             rootfs/overlay/usr/libexec/jh7110-account \
@@ -300,74 +229,160 @@ jobs:
           done
           exit "$status"
 
-      - name: Fetch locked BSP sources
-        run: make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" fetch
+  build:
+    if: ${{ !inputs.preview_only }}
+    name: ${{ matrix.board }}
+    needs: preflight
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        board: ${{ fromJSON(inputs.board == 'visionfive2' && '["visionfive2"]' || inputs.board == 'mars' && '["mars"]' || '["visionfive2","mars"]') }}
+    env:
+      BUILD_TYPE: ${{ inputs.build_type || 'release' }}
+      BOARD: ${{ matrix.board }}
+      FAST: ${{ inputs.fast_build && !inputs.publish_release && '1' || '0' }}
+      USE_CCACHE: ${{ inputs.fast_build && !inputs.publish_release && '1' || '0' }}
+      CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
+      CCACHE_BASEDIR: ${{ github.workspace }}
+      CCACHE_COMPILERCHECK: content
+      CCACHE_MAXSIZE: 1G
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Restore locked PVR payload cache
-        id: pvr-cache
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            arch-test bc bison binfmt-support build-essential ccache \
+            debhelper debhelper-compat device-tree-compiler dosfstools dwarves \
+            e2fsprogs flex gdisk debian-archive-keyring \
+            initramfs-tools libelf-dev libgnutls28-dev libncurses-dev libssl-dev \
+            mmdebstrap mount patch qemu-user-static rsync \
+            gcc-riscv64-linux-gnu libc6-dev-riscv64-cross libpython3-dev \
+            python3-setuptools python3-yaml swig u-boot-tools \
+            util-linux xz-utils zstd
+          sudo update-binfmts --enable
+          make host-check
+
+      - name: Identify locked inputs
+        id: keys
+        run: |
+          mkdir -p cache
+          python3 scripts/build-cache.py keys "$BOARD" | tee -a "$GITHUB_OUTPUT"
+
+      - name: Restore PVR download
+        uses: actions/cache@v5
+        with:
+          path: sources/gpu
+          key: ${{ steps.keys.outputs.pvr }}
+
+      - name: Build PVR GPU package
+        run: |
+          if [[ "$FAST" == 1 ]]; then
+            export DPKG_DEB_COMPRESSOR_TYPE=zstd DPKG_DEB_COMPRESSOR_LEVEL=3
+          fi
+          make gpu-package
+
+      - name: Restore Debian base
+        id: base
+        if: env.FAST == '1'
         uses: actions/cache/restore@v5
         with:
-          path: sources/gpu
-          key: ubuntu-24.04-${{ matrix.board }}-pvr-${{ hashFiles('sources.lock') }}
+          path: cache/${{ steps.keys.outputs.base }}
+          key: ubuntu-24.04-${{ steps.keys.outputs.base }}
 
-      - name: Save fetched sources before compilation
-        if: steps.sources-cache.outputs.cache-hit != 'true'
+      # Keep this tree for image assembly. The overlay, GPU installation,
+      # identity cleanup and login checks always run, including on cache hits.
+      - name: Build Debian Trixie rootfs
+        run: sudo make BOARD="$BOARD" CACHE_BASE="$FAST" rootfs
+
+      - name: Check the rootfs can be logged into
+        run: ./scripts/verify-rootfs-login.sh "$BOARD"
+
+      - name: Save clean Debian base
+        if: env.FAST == '1' && steps.base.outputs.cache-hit != 'true' && (inputs.board != 'all' || matrix.board == 'visionfive2')
         uses: actions/cache/save@v5
         with:
-          path: sources
-          key: ${{ steps.sources-cache.outputs.cache-primary-key }}
+          path: cache/${{ steps.keys.outputs.base }}
+          key: ubuntu-24.04-${{ steps.keys.outputs.base }}
 
-      - name: Build OpenSBI, U-Boot and kernel packages
-        id: compile
+      - name: Restore board binaries
+        id: binaries
+        if: env.FAST == '1'
+        uses: actions/cache/restore@v5
+        with:
+          path: cache/${{ steps.keys.outputs.bsp }}
+          key: ubuntu-24.04-${{ steps.keys.outputs.bsp }}
+
+      - name: Check cached kernel, DTB, OpenSBI and U-Boot
+        id: verify
         run: |
-          make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" opensbi
-          make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" uboot
-          make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" kernel
-          make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" gpu-package
+          if [[ "$FAST" == 1 && "$HIT" == true ]] && python3 scripts/build-cache.py restore "$BOARD"; then
+            echo 'reuse=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'reuse=false' >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          HIT: ${{ steps.binaries.outputs.cache-hit }}
 
-      - name: Report compiler cache statistics
-        if: ${{ !cancelled() && steps.compile.outcome != 'skipped' }}
-        run: ccache --show-stats --verbose
-
-      - name: Save locked PVR payload cache
-        if: ${{ !cancelled() && steps.compile.outcome == 'success' && steps.pvr-cache.outputs.cache-hit != 'true' }}
-        uses: actions/cache/save@v5
-        with:
-          path: sources/gpu
-          key: ubuntu-24.04-${{ matrix.board }}-pvr-${{ hashFiles('sources.lock') }}
-
-      - name: Save compiler cache before rootfs build
-        if: ${{ !cancelled() && (steps.compile.outcome == 'success' || steps.compile.outcome == 'failure') }}
-        uses: actions/cache/save@v5
+      - name: Restore compiler cache
+        if: env.FAST == '1' && steps.verify.outputs.reuse != 'true'
+        uses: actions/cache@v5
         with:
           path: ${{ env.CCACHE_DIR }}
-          key: ${{ steps.compiler-cache.outputs.cache-primary-key }}
+          key: ubuntu-24.04-${{ runner.arch }}-ccache-v2-${{ steps.keys.outputs.bsp }}
+          restore-keys: |
+            ubuntu-24.04-${{ runner.arch }}-ccache-v2-bsp-${{ matrix.board }}-
 
-      - name: Build Debian Trixie rootfs
-        run: sudo make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" rootfs
+      - name: Fetch locked BSP sources
+        if: steps.verify.outputs.reuse != 'true'
+        run: make fetch
+
+      - name: Build OpenSBI, U-Boot and kernel packages
+        if: steps.verify.outputs.reuse != 'true'
+        env:
+          SOURCE_DATE_EPOCH: ${{ steps.keys.outputs.epoch }}
+        run: |
+          make opensbi
+          make uboot
+          make kernel
+          if [[ "$FAST" == 1 ]]; then
+            ccache --show-stats
+            python3 scripts/build-cache.py save "$BOARD"
+          fi
+
+      - name: Save board binaries
+        if: env.FAST == '1' && steps.binaries.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: cache/${{ steps.keys.outputs.bsp }}
+          key: ubuntu-24.04-${{ steps.keys.outputs.bsp }}
 
       - name: Install kernel package and generate initrd
-        run: sudo make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" install-kernel
+        run: sudo make BOARD="$BOARD" install-kernel
 
       - name: Stage selected board DTB
-        run: |
-          set -Eeuo pipefail
-          case "${{ matrix.board }}" in
-            visionfive2) kernel_dtb=jh7110-starfive-visionfive-2-v1.3b.dtb ;;
-            mars) kernel_dtb=jh7110-milkv-mars.dtb ;;
-            *) echo "unsupported board: ${{ matrix.board }}" >&2; exit 1 ;;
-          esac
-          release_dir="build/${{ matrix.board }}/release"
-          mkdir -p "$release_dir"
-          install -m 0644 \
-            "build/${{ matrix.board }}/kernel/arch/riscv/boot/dts/starfive/$kernel_dtb" \
-            "$release_dir/$kernel_dtb"
+        run: make stage-dtb
 
       - name: Assemble and package image
+        env:
+          BSP_SOURCE_DATE_EPOCH: ${{ steps.keys.outputs.epoch }}
         run: |
-          sudo make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" image
-          sudo make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" compress
-          sudo make BOARD=${{ matrix.board }} BUILD_TYPE="${BUILD_TYPE}" manifest
+          preset=6
+          threads=2
+          if [[ "$FAST" == 1 ]]; then
+            preset=1
+            threads=$(nproc)
+          fi
+          sudo make BOARD="$BOARD" image
+          sudo make BOARD="$BOARD" XZ_PRESET="$preset" XZ_THREADS="$threads" compress
+          sudo make BOARD="$BOARD" BUILD_TYPE="$BUILD_TYPE" XZ_PRESET="$preset" \
+            BSP_SOURCE_DATE_EPOCH="$BSP_SOURCE_DATE_EPOCH" manifest
 
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
@@ -394,7 +409,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    if: ${{ inputs.publish_release && inputs.build_type == 'release' && !failure() && !cancelled() }}
+    if: ${{ !inputs.preview_only && inputs.publish_release && inputs.build_type == 'release' && !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -449,7 +464,13 @@ jobs:
           esac
           files=()
           for board in "${boards[@]}"; do
-            [[ -d "release/$board" ]] || continue
+            shopt -s nullglob
+            images=("release/$board/image/"*.img.xz)
+            if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" || ! -s "${images[0]}.sha256" ]]; then
+              echo "no release assets or incomplete image for $board" >&2
+              exit 1
+            fi
+            (cd "release/$board/image" && sha256sum -c "$(basename "${images[0]}").sha256")
             while IFS= read -r -d '' file; do
               files+=("$file")
             done < <(find "release/$board" -type f -print0 | sort -z)

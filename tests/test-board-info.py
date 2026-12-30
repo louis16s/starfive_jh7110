@@ -30,6 +30,31 @@ CONFIG_UNRELATED_OPTION=y
 """
 
 
+class BoardMenu(unittest.TestCase):
+    def test_menu_uses_a_window_and_cli_works_without_a_display(self):
+        usr = ROOT / "rootfs/overlay/usr"
+        entry = (usr / "share/applications/jh7110-welcome.desktop").read_text()
+        self.assertIn("Exec=/usr/bin/jh7110-welcome --window", entry)
+        self.assertIn("Terminal=false", entry)
+        checks = (ROOT / "scripts/build-rootfs.sh").read_text()
+        for line in entry.splitlines():
+            if line.startswith(("Exec=", "Terminal=")):
+                self.assertIn(f'grep -Fxq "{line}" /usr/share/applications/jh7110-welcome.desktop', checks)
+        with tempfile.TemporaryDirectory() as name:
+            board = Path(name) / "jh7110/board.conf"
+            board.parent.mkdir()
+            board.write_text("BOARD_NAME='Milk-V Mars 8GB'\n")
+            for lang, expected in (("zh_CN.UTF-8", "中英文"),
+                                   ("en_US.UTF-8", "input methods")):
+                env = dict(os.environ, JH7110_ETC=name, LC_ALL=lang, DISPLAY="")
+                result = subprocess.run(["python3", str(usr / "bin/jh7110-welcome")],
+                                        env=env, text=True, check=True, capture_output=True)
+                self.assertIn(expected, result.stdout)
+                self.assertIn("Milk-V Mars 8GB", result.stdout)
+                self.assertIn("jh7110-mirror status", result.stdout)
+                self.assertIn("jh7110-test-graphics", result.stdout)
+
+
 class BoardInfo(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

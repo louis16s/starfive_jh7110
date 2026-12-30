@@ -54,7 +54,7 @@ mkdir -p "$output_dir"
 # skips the Kconfig-selected board objects. Keep the U-Boot make environment
 # isolated from project-level make variables.
 uboot_make() {
-    env -u BOARD -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+    env -u BOARD -u BUILD_TYPE -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
         make -C "$uboot_source" O="$output_dir" ARCH=riscv \
         CROSS_COMPILE="$cross_compile" CC="$compiler" OPENSBI="$opensbi_image" "$@"
 }
@@ -92,8 +92,7 @@ import sys
 
 path, epoch = sys.argv[1], int(sys.argv[2])
 with open(path, 'rb') as handle:
-    original = handle.read()
-blob = bytearray(original)
+    blob = handle.read()
 magic, _totalsize, off_struct, off_strings = struct.unpack_from('>4I', blob, 0)
 if magic != 0xd00dfeed:
     raise SystemExit('%s is not a device tree blob' % path)
@@ -131,18 +130,12 @@ if value_offset is None:
           file=sys.stderr)
     raise SystemExit(0)
 
-struct.pack_into('>I', blob, value_offset, epoch)
-# A same-size, four-byte overwrite cannot move anything, but prove it: a patch
-# that changed more than those four bytes would mean the walk above found the
-# wrong offset, and the payload would not be the one that was reviewed.  Zero
-# changed bytes happens when the build ran inside the epoch's own second, and
-# is not an error.
-changed = sum(1 for old, new in zip(original, blob) if old != new)
-if len(blob) != len(original) or changed not in (0, 4):
-    raise SystemExit('refusing to write: %d bytes would change' % changed)
-if changed:
-    with open(path, 'wb') as handle:
-        handle.write(bytes(blob))
+# Change only this cell. Adjacent epochs usually share their high bytes.
+stamp = struct.pack('>I', epoch)
+if blob[value_offset:value_offset + 4] != stamp:
+    with open(path, 'r+b') as handle:
+        handle.seek(value_offset)
+        handle.write(stamp)
 PY
 
 dumpimage_tool="$output_dir/tools/dumpimage"

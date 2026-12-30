@@ -10,6 +10,7 @@ readonly COMMON_CONFIG="$PROJECT_ROOT/configs/common.conf"
 [[ -f "$COMMON_CONFIG" ]] || { echo "missing $COMMON_CONFIG" >&2; exit 1; }
 
 python3 - "$LOCK_FILE" "$COMMON_CONFIG" <<'PY'
+import os
 import re
 import subprocess
 import sys
@@ -64,7 +65,8 @@ locked_debian = {
     "security_snapshot": debian.get("security_snapshot", {}).get("uri"),
 }
 for field, value in expected_debian.items():
-    if value is None:
+    if not value:
+        failures.append(f"missing Debian setting: {field}")
         continue
     # YAML turns a bare 13.6 into a float, so compare the rendered forms.
     locked_value = locked_debian.get(field)
@@ -74,15 +76,32 @@ for field, value in expected_debian.items():
             f"but configs/common.conf has {value!r}"
         )
 
+mesa = lock.get("pvr_mesa", {})
+if (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", str(mesa.get("version", "")))
+        or not mesa.get("url", "").endswith(f"/mesa-{mesa.get('version')}.tar.xz")
+        or not mesa.get("url", "").startswith("https://archive.mesa3d.org/")
+        or not re.fullmatch(r"[a-f0-9]{64}", mesa.get("sha256", ""))
+        or not isinstance(mesa.get("patch_count"), int) or mesa["patch_count"] < 1
+        or "starfive_buildroot" not in sources):
+    failures.append("invalid PVR Mesa source or patch lock")
+
 for name, entry in sources.items():
     url = entry.get("url", "")
     expected = entry.get("commit")
     ref = entry.get("ref")
-    if "/blob/" in url or not ref:
-        print(f"SKIP {name}: non-Git artifact or documentation URL")
-        continue
     if not expected or not re.fullmatch(r"[0-9a-f]{40}", expected):
         failures.append(f"{name}: commit must be a full 40-character lowercase SHA")
+        continue
+
+    if not url or not ref:
+        failures.append(f"{name}: missing source URL or ref")
+        continue
+    if "/blob/" in url:
+        if f"/blob/{expected}/" not in url or not re.fullmatch(r"[a-f0-9]{64}", entry.get("sha256", "")):
+            failures.append(f"{name}: invalid pinned blob URL or SHA-256")
+        continue
+    if os.environ.get("OFFLINE") == "1":
+        print(f"PIN OK {name}: {expected}")
         continue
 
     candidates = [f"refs/heads/{ref}", f"refs/tags/{ref}", f"refs/tags/{ref}^{{}}"]
@@ -92,7 +111,11 @@ for name, entry in sources.items():
             check=True,
             capture_output=True,
             text=True,
+            timeout=45,
         )
+    except subprocess.TimeoutExpired:
+        failures.append(f"{name}: timeout resolving {ref}")
+        continue
     except subprocess.CalledProcessError as exc:
         failures.append(
             f"{name}: cannot reach {url} ({exc.stderr.strip() or exc.returncode})"

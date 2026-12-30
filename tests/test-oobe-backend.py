@@ -25,6 +25,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 BACKEND = REPO / "rootfs/overlay/usr/libexec/jh7110-oobe-backend"
@@ -73,6 +74,10 @@ if [ "${SYSTEMCTL_STATUS:-0}" != 0 ]; then
     echo "Failed to enable unit: $*" >&2
     exit "${SYSTEMCTL_STATUS}"
 fi
+case "$1" in
+    is-enabled) echo "${TEST_SSH_ENABLED:-disabled}" ;;
+    is-active) echo "${TEST_SSH_ACTIVE:-inactive}" ;;
+esac
 exit 0
 """
 
@@ -369,8 +374,14 @@ class MethodTests(unittest.TestCase):
         self.assertFalse((ROOT / "etc/localtime").exists())
 
     def test_set_locale_accepts_only_what_the_image_carries(self):
+        legacy = ROOT / "etc/default/locale"
+        legacy.parent.mkdir(parents=True, exist_ok=True)
+        legacy.symlink_to("../locale.conf")
         self.ok("SetLocale", {"locale": "zh_CN.UTF-8"})
-        settings = (ROOT / "etc/default/locale").read_text()
+        self.assertTrue(legacy.is_symlink())
+        settings = (ROOT / "etc/locale.conf").read_text()
+        self.assertIn('LANGUAGE="zh_CN:zh:en_US:en"', settings)
+        self.refused("SetLocale", {"locale": "zh_CN.UTF-8", "language": "zh_CN::en"})
         self.assertIn('LANG="zh_CN.UTF-8"', settings)
         self.assertIn('LC_MESSAGES="zh_CN.UTF-8"', settings)
         self.ok("SetLocale", {"locale": "en_US.UTF-8", "language": "en_US:en"})
@@ -430,6 +441,22 @@ class MethodTests(unittest.TestCase):
         )
         self.refused("ConfigureSSH", {"enabled": "yes"})
         self.refused("ConfigureSSH", {"enabled": "no"})
+
+    def test_configured_active_ssh_does_not_reload_all_units(self):
+        target = ROOT / "etc/ssh/sshd_config.d/90-jh7110.conf"
+        write(target, self.backend_module.SSHD_DROP_IN)
+        with patch.dict(os.environ, TEST_SSH_ENABLED="enabled", TEST_SSH_ACTIVE="active"):
+            self.ok("ConfigureSSH", {"enabled": True})
+        self.assertIn("sshd -t", self.calls())
+        self.assertIn("systemctl is-active ssh.service", self.calls())
+        self.assertNotIn("systemctl enable --now ssh.service", self.calls())
+        self.assertTrue(self.state()["ssh_enabled"])
+
+    def test_enabled_but_stopped_ssh_is_started(self):
+        write(ROOT / "etc/ssh/sshd_config.d/90-jh7110.conf", self.backend_module.SSHD_DROP_IN)
+        with patch.dict(os.environ, TEST_SSH_ENABLED="enabled", TEST_SSH_ACTIVE="inactive"):
+            self.ok("ConfigureSSH", {"enabled": True})
+        self.assertIn("systemctl enable --now ssh.service", self.calls())
 
     def test_ssh_can_be_left_off(self):
         result = self.ok("ConfigureSSH", {"enabled": False})

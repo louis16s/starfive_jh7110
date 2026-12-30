@@ -5,11 +5,17 @@ set -Eeuo pipefail
 export LC_ALL=C
 failures=0
 warnings=0
+headless=0
+case "$#:${1:-}" in
+    0:) ;;
+    1:--headless) headless=1 ;;
+    *) echo "用法 jh7110-test-graphics [--headless]" >&2; exit 2 ;;
+esac
 
 printf 'GPU kernel modules:\n'
 loaded_modules=0
 for module in pvrsrvkm pvr; do
-    if [[ -d "/sys/module/$module" ]]; then
+    if [[ -d "/sys/module/$module" || -d "/sys/bus/platform/drivers/$module" ]]; then
         printf '  LOADED %s\n' "$module"
         loaded_modules=1
     fi
@@ -39,7 +45,7 @@ if ((firmware_count != 2)); then
     printf 'FAIL GPU: IMG BXE firmware is missing\n'
     failures=$((failures + 1))
 fi
-if [[ -e /usr/lib/libVK_IMG.so || -e /usr/lib/libVK_IMG.so.1 ]]; then
+if [[ -s /usr/lib/libVK_IMG.so ]]; then
     printf '  FOUND /usr/lib/libVK_IMG.so\n'
 else
     printf 'FAIL GPU: IMG Vulkan ICD library is missing\n'
@@ -85,15 +91,14 @@ probe() {
     local evidence="" field
     case "$label" in
         Vulkan) field='^[[:space:]]*deviceName[[:space:]]*=' ;;
-        OpenGL|EGL) field='^[[:space:]]*(OpenGL.*renderer string|Device)[[:space:]]*:' ;;
+        OpenGL|EGL) field='^[[:space:]]*(OpenGL.*renderer( string)?|Device)[[:space:]]*:' ;;
         *) field='' ;;
     esac
     if [[ -n "$field" ]]; then
         evidence=$(grep -Ei "$field" <<<"$result" || true)
     fi
     case "$label" in
-        # Vulkan 是这块板子上唯一的硬件加速证据：IMG ICD 只选择厂商
-        # 驱动，所以软件渲染器在这里就是 GPU 不工作。
+        # 此处只选择 IMG ICD。软件回退不能证明 PowerVR 已被识别。
         Vulkan)
             if ((status != 0)); then
                 printf 'FAIL %s: 命令失败或超时\n' "$label"
@@ -152,7 +157,7 @@ else
 fi
 connected=0
 for connector in /sys/class/drm/card*-HDMI-A-*; do
-    if [[ -r "$connector/status" && $(<"$connector/status") == connected ]]; then
+    if ((headless == 0)) && [[ -r "$connector/status" && $(<"$connector/status") == connected ]]; then
         connected=$((connected + 1))
         if [[ ! -r "$connector/modes" || ! -r "$connector/enabled" ]] ||
             [[ -z $(<"$connector/modes") || $(<"$connector/enabled") != enabled ]]; then
@@ -168,7 +173,9 @@ for connector in /sys/class/drm/card*-HDMI-A-*; do
         fi
     done
 done
-if ((connected == 0)); then
+if ((headless)); then
+    printf 'SKIP HDMI: 无显示器模式\n'
+elif ((connected == 0)); then
     printf 'FAIL HDMI: 没有已连接的 HDMI 输出\n'
     failures=$((failures + 1))
 fi
@@ -181,7 +188,17 @@ else
     printf 'FAIL Vulkan: IMG ICD manifest is missing\n'
     failures=$((failures + 1))
 fi
-if [[ -n "${DISPLAY:-}" ]]; then
+if [[ -x /opt/jh7110/pvr/bin/egl-check ]]; then
+    if timeout 30 jh7110-gpu egl; then
+        printf 'PASS PowerVR GLES: 离屏绘制与像素回读通过\n'
+    else
+        printf 'FAIL PowerVR GLES: 离屏绘制或像素回读失败\n'
+        failures=$((failures + 1))
+    fi
+fi
+if ((headless)); then
+    printf "SKIP X11/EGL: 无显示器模式\n"
+elif [[ -n "${DISPLAY:-}" ]]; then
     probe OpenGL glxinfo -B
     probe Display xrandr --current
 else
@@ -190,11 +207,11 @@ else
     printf 'WARN: 未设置 DISPLAY，跳过 X11 检测；请在桌面终端重新运行\n'
     warnings=$((warnings + 1))
 fi
-if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+if ((headless == 0)) && [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
     probe EGL eglinfo -B
 fi
-if command -v glmark2-x11 >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
-    printf '提示：可手动运行 glmark2-x11 或 glmark2-wayland 进行基准测试。\n'
+if ((headless == 0)) && command -v glmark2 >/dev/null 2>&1 && [[ -n "${DISPLAY:-}" ]]; then
+    printf '提示：可手动运行 glmark2 或 glmark2-wayland 进行基准测试。\n'
 fi
 printf '\n诊断失败计数: %s，警告计数: %s（命令成功不等于实板验收通过）\n' \
     "$failures" "$warnings"

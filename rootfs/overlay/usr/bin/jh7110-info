@@ -128,29 +128,35 @@ for connector in /sys/class/drm/card[0-9]*-*; do
 done
 
 printf '\n[GPU: IMG BXE-4-32]\n'
-if [[ -d /sys/module/pvrsrvkm || -d /sys/module/pvr ]]; then
+if [[ -d /sys/module/pvrsrvkm || -d /sys/module/pvr || -d /sys/bus/platform/drivers/pvrsrvkm ]]; then
     print_status 'kernel module pvrsrvkm' 'LOADED'
 else
     print_status 'kernel module pvrsrvkm' 'not loaded (try: systemctl status jh7110-pvr)'
 fi
 firmware_files=0
-for firmware in /lib/firmware/rgx.fw.* /lib/firmware/rgx.sh.*; do
+for firmware in /lib/firmware/rgx.fw.36.50.54.182 /lib/firmware/rgx.sh.36.50.54.182; do
     [[ -s "$firmware" ]] || continue
     firmware_files=$((firmware_files + 1))
     print_status "${firmware##*/}" 'present'
 done
-if ((firmware_files == 0)); then
+if ((firmware_files != 2)); then
     print_status 'firmware' 'SKIP: IMG BXE firmware is not installed'
 fi
-if [[ -e /usr/lib/libVK_IMG.so || -e /usr/lib/libVK_IMG.so.1 ]]; then
+if [[ -s /usr/lib/libVK_IMG.so ]]; then
     print_status 'libVK_IMG.so' 'present'
 else
     print_status 'libVK_IMG.so' 'SKIP: IMG Vulkan ICD library is not installed'
 fi
-if [[ -e /etc/vulkan/icd.d/icdconf.json ]]; then
+if [[ -s /etc/vulkan/icd.d/icdconf.json ]]; then
     print_status 'icdconf.json' 'present'
 else
     print_status 'icdconf.json' 'SKIP: IMG Vulkan ICD manifest is missing'
+fi
+if [[ -s /usr/lib/libPVROCL.so && -s /etc/OpenCL/vendors/IMG.icd ]]; then
+    print_status 'OpenCL' 'IMG ICD present'
+fi
+if [[ -s /opt/jh7110/pvr/lib/dri/pvr_dri.so && -x /opt/jh7110/pvr/bin/egl-check ]]; then
+    print_status 'EGL/GLES' 'optional PVR driver present (test: jh7110-gpu egl)'
 fi
 render_nodes=0
 for node in /dev/dri/renderD*; do

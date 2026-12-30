@@ -90,6 +90,9 @@ class Widget:
     def show_all(self):
         self.visible = True
 
+    def set_no_show_all(self, value):
+        self.no_show_all = value
+
     def set_visible(self, visible):
         self.visible = visible
 
@@ -105,8 +108,11 @@ class Widget:
     def grab_focus(self):
         self.focused = True
 
-    def set_tooltip_text(self, _text):
-        pass
+    def set_tooltip_text(self, text):
+        self.tooltip_text = text
+
+    def set_has_tooltip(self, enabled):
+        self.has_tooltip = enabled
 
     def add(self, child):
         self.children.append(child)
@@ -118,6 +124,9 @@ class Window(Widget):
 
     def set_position(self, _position):
         pass
+
+    def set_decorated(self, decorated):
+        self.decorated = decorated
 
     def set_default_size(self, width, height):
         self.default_size = (width, height)
@@ -436,6 +445,7 @@ class Idle:
 def install_fake_gtk(screen=None):
     """Put a stand-in for gi.repository in sys.modules and return its Gtk."""
     Gtk = types.ModuleType("gi.repository.Gtk")
+    Gtk.Align = types.SimpleNamespace(CENTER=1)
     Gtk.Window = Window
     Gtk.Box = Box
     Gtk.Label = Label
@@ -661,6 +671,27 @@ class NetworkTests(Sandbox):
         self.assertTrue(networks[0]["connected"])
         self.assertEqual(networks[1]["security"], "")
 
+    def test_uses_the_connected_access_point_even_if_its_signal_is_weaker(self):
+        self.answers = [(0, ":Cafe:90:--\n*:Cafe:45:WPA2\n:Cafe:94:--\n", "")]
+        self.assertEqual(oobe.wifi_networks(), [
+            {"ssid": "Cafe", "connected": True, "signal": 45, "security": "WPA2"},
+        ])
+
+    def test_exposes_only_valid_active_lan_addresses(self):
+        def device(name, kind, state, address):
+            return (f"GENERAL.DEVICE:{name}\nGENERAL.TYPE:{kind}\nGENERAL.STATE:{state}\n"
+                    f"IP4.ADDRESS[1]:{address}\n")
+        nm = (device("lo", "loopback", "100", "127.0.0.1/8")
+              + device("eth0", "ethernet", "100 (connected)", "192.168.1.10/24")
+              + "IP4.ADDRESS[2]:192.168.1.10/24\nIP4.ADDRESS[3]:169.254.6.5/16\n"
+              + device("wlan0", "wifi", "100", "10.2.3.4/24")
+              + device("eth1", "ethernet", "30 (disconnected)", "10.5.6.7/8")
+              + device("br0", "bridge", "100", "10.8.1.1/24")
+              + device("bad", "wifi", "100", "unparseable"))
+        self.answers = [(0, nm, ""), (124, "", "timeout")]
+        self.assertEqual(oobe.local_ipv4(), ["192.168.1.10", "10.2.3.4"])
+        self.assertEqual(oobe.local_ipv4(), [])
+
     def test_a_missing_nmcli_is_not_an_error(self):
         self.answers = [(127, "", "No such file or directory")]
         self.assertEqual(oobe.network_devices(), ([], False))
@@ -679,17 +710,31 @@ class HardwareTests(Sandbox):
         self.icd = self.path("etc/vulkan/icd.d")
         self.library = self.path("usr/lib/libVK_IMG.so")
 
+    def test_audio_requires_an_alsa_card_record(self):
+        self.write("proc/asound/cards", "--- no soundcards ---\n")
+        self.assertEqual(oobe.check_audio(self.procfs)["status"], "not-detected")
+        self.write("proc/asound/cards", " 0 [HDMI  ]: JH7110 - HDMI\n        soc:audio\n")
+        self.assertEqual(oobe.check_audio(self.procfs)["detail"], "JH7110 - HDMI")
+
+    def test_storage_excludes_emmc_boot_partitions_and_empty_drives(self):
+        for device in ("mmcblk0boot0", "mmcblk0rpmb", "vda", "nvme0n1", "sda"):
+            self.write("sys/block/%s/size" % device, "2097152\n")
+        self.write("sys/block/mmcblk1/size", "0\n")
+        self.assertEqual(oobe.check_storage(self.sysfs)["detail"],
+                         "nvme0n1 1.0 GiB，sda 1.0 GiB，vda 1.0 GiB")
+
     def test_a_board_with_everything_reports_ok(self):
         self.write("sys/firmware/devicetree/base/model", "Milk-V Mars\n\0")
         self.write("proc/meminfo", "MemTotal:        8123456 kB\n")
         self.write("sys/class/drm/card0-HDMI-A-1/status", "connected\n")
         self.write("sys/class/drm/card0-HDMI-A-1/modes", "1920x1080\n")
+        self.write("sys/class/drm/card0-HDMI-A-1/enabled", "enabled\n")
         os.makedirs(self.path("sys/class/drm/card0/device"), exist_ok=True)
         os.symlink(
             "/sys/bus/platform/drivers/pvrsrvkm", self.path("sys/class/drm/card0/device/driver")
         )
-        self.write("etc/vulkan/icd.d/img.json", "{}")
-        self.write("usr/lib/libVK_IMG.so", "")
+        self.write("etc/vulkan/icd.d/img.json", '{"ICD":{"library_path":"libVK_IMG.so"}}')
+        self.write("usr/lib/libVK_IMG.so", "ELF")
         self.write("sys/class/net/eth0/device/uevent", "")
         self.write("sys/block/mmcblk1/size", "62865408\n")
         report = oobe.hardware_report(
@@ -718,8 +763,8 @@ class HardwareTests(Sandbox):
         self.assertIn("没有接显示器", result["detail"])
 
     def test_the_gpu_check_does_not_claim_more_than_it_knows(self):
-        self.write("etc/vulkan/icd.d/img.json", "{}")
-        self.write("usr/lib/libVK_IMG.so", "")
+        self.write("etc/vulkan/icd.d/img.json", '{"ICD":{"library_path":"libVK_IMG.so"}}')
+        self.write("usr/lib/libVK_IMG.so", "ELF")
         result = oobe.check_gpu(
             sysfs=self.sysfs, icd_dir=self.icd, vendor_library=self.library
         )
@@ -727,6 +772,31 @@ class HardwareTests(Sandbox):
         # status is not "ok".
         self.assertNotEqual(result["status"], "ok")
         self.assertEqual(result["status"], "not-verified")
+
+    def test_connected_disabled_display_is_unverified(self):
+        self.write("sys/class/drm/card0-HDMI-A-1/status", "connected")
+        self.write("sys/class/drm/card0-HDMI-A-1/enabled", "disabled")
+        self.write("sys/class/drm/card0-HDMI-A-1/modes", "3840x2160")
+        result = oobe.check_display(sysfs=self.sysfs)
+        self.assertEqual(result["status"], "not-verified")
+        self.assertIn("未启用", result["detail"])
+        self.assertNotIn("3840x2160", result["detail"])
+
+    def test_gpu_can_follow_the_display_controller_and_other_icds(self):
+        for node, driver in (("card0", "starfive"), ("renderD131", "pvrsrvkm")):
+            device = self.path("sys/class/drm/%s/device" % node)
+            os.makedirs(device)
+            os.symlink("/sys/bus/platform/drivers/" + driver, os.path.join(device, "driver"))
+        self.write("etc/vulkan/icd.d/a.json", "not JSON")
+        self.write("etc/vulkan/icd.d/b.json", '{"ICD":{"library_path":"libvulkan_lvp.so"}}')
+        self.write("usr/lib/libVK_IMG.so", "ELF")
+        result = oobe.check_gpu(self.sysfs, self.icd, self.library)
+        self.assertEqual(result["status"], "not-verified")
+        self.assertIn("pvrsrvkm", result["detail"])
+        self.write("etc/vulkan/icd.d/img.json", '{"ICD":{"library_path":"libVK_IMG.so"}}')
+        self.assertEqual(oobe.check_gpu(self.sysfs, self.icd, self.library)["status"], "available")
+        self.write("usr/lib/libVK_IMG.so", "")
+        self.assertEqual(oobe.check_gpu(self.sysfs, self.icd, self.library)["status"], "not-verified")
 
     def test_one_broken_check_does_not_stop_the_rest(self):
         def bomb(**_kwargs):
@@ -1036,6 +1106,15 @@ class ResetTests(Sandbox):
     def test_resetting_an_untouched_machine_removes_nothing(self):
         self.assertEqual(oobe.reset(self.path("var/lib/jh7110"), self.path("home")), [])
 
+    def test_resetting_another_tree_never_uses_the_running_greeter(self):
+        attempts = self.path("real-greeter")
+        with open(attempts, "w") as stream:
+            stream.write("2\\n")
+        os.environ["JH7110_ATTEMPTS_FILE"] = attempts
+        self.addCleanup(os.environ.pop, "JH7110_ATTEMPTS_FILE", None)
+        self.assertEqual(oobe.reset(self.path("sandbox")), [])
+        self.assertTrue(os.path.exists(attempts))
+
     def test_resetting_clears_the_count_the_next_login_reads(self):
         # The count lives in the greeter account's home, and a reset is run by
         # a person with sudo, whose home is root's.  Removing only that home's
@@ -1174,6 +1253,8 @@ class WizardTests(Sandbox):
                         "error": 0, "unsupported": 0},
         }
         self.addCleanup(setattr, oobe, "hardware_report", self.original_hardware)
+        self.addCleanup(setattr, oobe, "local_ipv4", oobe.local_ipv4)
+        oobe.local_ipv4 = lambda: []
         self.original_network_devices = oobe.network_devices
         self.original_wifi_networks = oobe.wifi_networks
         self.original_wifi_connect = oobe.wifi_connect
@@ -1251,6 +1332,59 @@ class WizardTests(Sandbox):
         self.assertFalse(wizard.password_entry.visible_text)
         self.assertFalse(wizard.confirm_entry.visible_text)
         self.assertEqual(wizard.password_toggle.get_label(), "显示密码")
+
+    def test_account_uses_new_login_as_display_name_and_hides_password_on_leave(self):
+        wizard = self.wizard()
+        self.walk_to(wizard, "user")
+        self.assertEqual(wizard.display_entry.get_text(), "")
+        wizard.username_entry.set_text("alice")
+        wizard.password_entry.set_text("correct horse")
+        wizard.confirm_entry.set_text("correct horse")
+        wizard.password_toggle.emit("clicked")
+        self.advance(wizard)
+        self.assertEqual(wizard.session.display_name, "alice")
+        self.assertFalse(wizard.password_entry.visible_text)
+        self.assertFalse(wizard.confirm_entry.visible_text)
+        wizard.on_back(None)
+        self.assertEqual(wizard.current, "user")
+        self.assertEqual(wizard.password_toggle.get_label(), "显示密码")
+
+    def test_no_control_characters_in_password_and_enter_moves_focus(self):
+        wizard = self.wizard()
+        self.walk_to(wizard, "user")
+        wizard.password_entry.emit("activate")
+        self.assertTrue(wizard.confirm_entry.focused)
+        for ch in ("\0", "\n", "\r"):
+            self.fill_user_form(wizard, "password" + ch)
+            self.advance(wizard)
+            self.assertEqual(wizard.current, "user")
+            self.assertTrue(wizard.user_error.visible)
+            self.assertFalse(self.backend.calls)
+
+    def test_back_restores_the_correct_controls_and_progress(self):
+        wizard = self.wizard()
+        self.assertFalse(wizard.back_button.visible)
+        self.assertEqual(wizard.status.get_text(), "")
+        self.walk_to(wizard, "confirm")
+        wizard.on_back(None)
+        self.assertEqual(wizard.next_button.get_label(), "下一步")
+        self.assertIn("硬件", wizard.step_counter.get_text())
+        self.assertAlmostEqual(wizard.step_progress.fraction, 0.8)
+
+    def test_no_duplicate_scans_and_unplugging_clears_the_network_state(self):
+        wizard = self.wizard()
+        queued = []
+        wizard.in_background = lambda work, done: queued.append(done)
+        self.advance(wizard)
+        wizard.refresh_network()
+        self.assertEqual(len(queued), 1)
+        self.assertFalse(wizard.refresh_button.get_sensitive())
+        queued.pop()(([], True, [], []), None)
+        self.assertTrue(wizard.session.network_configured)
+        wizard.refresh_network()
+        queued.pop()((["wlan0"], False, [], []), None)
+        self.assertFalse(wizard.session.network_configured)
+        self.assertNotIn("没有检测到无线网卡", wizard.network_hint.get_text())
 
     def test_password_requirements_update_as_the_user_types(self):
         wizard = self.wizard()
@@ -1341,7 +1475,7 @@ class WizardTests(Sandbox):
         self.walk_to(wizard, "finish")
         self.assertIn("设置完成", wizard.finish_label.get_text())
         self.assertTrue(wizard.next_button.get_sensitive())
-        self.assertEqual(wizard.next_button.get_label(), "完成")
+        self.assertEqual(wizard.next_button.get_label(), "前往登录")
 
     def test_the_walkthrough_applies_what_the_pages_collected(self):
         wizard = self.wizard()
@@ -1538,6 +1672,27 @@ class WizardTests(Sandbox):
         self.advance(wizard)
         self.assertIn("有线网络已连接", wizard.network_status.get_text())
         self.assertTrue(wizard.session.network_configured)
+
+    def test_shows_the_current_address_only_if_ssh_is_enabled(self):
+        oobe.network_devices = lambda: ([], True)
+        oobe.local_ipv4 = lambda: ["192.168.1.12"]
+        wizard = self.wizard()
+        self.advance(wizard)
+        self.assertIn("192.168.1.12", wizard.network_status.get_text())
+        oobe.local_ipv4 = lambda: ["192.168.1.19"]
+        self.walk_to(wizard, "finish")
+        self.assertIn("ssh tester@192.168.1.19", wizard.finish_detail.get_text())
+        self.assertNotIn("192.168.1.12", wizard.finish_detail.get_text())
+        self.assertNotIn("192.168.1.19", str(self.backend.calls))
+
+    def test_ssh_disabled_does_not_offer_a_remote_login(self):
+        oobe.local_ipv4 = lambda: ["192.168.1.12"]
+        wizard = self.wizard()
+        self.walk_to(wizard, "ssh")
+        wizard.ssh_switch.set_active(False)
+        self.walk_to(wizard, "finish")
+        self.assertTrue(wizard.finish_done)
+        self.assertNotIn("ssh ", wizard.finish_detail.get_text())
 
     def test_an_offline_machine_can_still_be_set_up(self):
         wizard = self.wizard()

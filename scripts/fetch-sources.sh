@@ -15,6 +15,7 @@ mkdir -p "$SOURCE_ROOT"
 
 python3 - "$LOCK_FILE" "$SOURCE_ROOT" "$@" <<'PY'
 import os
+import re
 import subprocess
 import sys
 
@@ -30,7 +31,7 @@ for name in names:
     entry = sources[name]
     url = entry.get("url", "")
     commit = entry.get("commit")
-    if "/blob/" in url or not commit:
+    if "/blob/" in url or not re.fullmatch(r"[a-f0-9]{40}", commit or ""):
         raise SystemExit(f"{name}: not a cloneable Git source")
 
     destination = os.path.join(source_root, name)
@@ -47,7 +48,14 @@ for name in names:
                 ["git", "-C", destination, "remote", "set-url", "origin", url],
                 check=True,
             )
-    subprocess.run(["git", "-C", destination, "fetch", "--no-tags", "origin", commit], check=True)
+    git = ["git", "-C", destination]
+    if subprocess.check_output(git + ["status", "--porcelain", "--untracked-files=no"]):
+        raise SystemExit(f"{name}: local changes in {destination}; refusing to build a modified tree")
+    if subprocess.run(git + ["cat-file", "-e", commit + "^{commit}"],
+                      stderr=subprocess.DEVNULL).returncode:
+        subprocess.run(git + ["fetch", "--no-tags", "--depth=1", "origin", commit], check=True)
+    else:
+        print(f"reusing local commit: {name} {commit}")
     subprocess.run(["git", "-C", destination, "checkout", "--detach", commit], check=True)
     actual = subprocess.check_output(
         ["git", "-C", destination, "rev-parse", "HEAD"], text=True

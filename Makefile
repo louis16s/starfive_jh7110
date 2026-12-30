@@ -31,6 +31,8 @@ test:
 	python3 tests/test-oobe-backend.py
 	python3 tests/test-oobe-wizard.py
 	python3 tests/test-gpu-runtime.py
+	python3 tests/test-build-cache.py
+	python3 tests/test-mirrors.py
 	python3 tests/test-build-reproducibility.py
 	python3 tests/test-boot-config.py
 	python3 tests/test-board-info.py
@@ -80,3 +82,31 @@ compress:
 
 manifest:
 	./scripts/generate-manifest.sh "$(BOARD)"
+
+# A local UI edit should not need a compiler, a network or root privileges.
+.PHONY: preview fast stage-dtb pvr-mesa
+ifeq ($(shell uname -s),Darwin)
+fast preview:
+	python3 -B scripts/mac-build.py "$(BOARD)" "$@"
+else
+preview: export BOARD := $(BOARD)
+preview: export G_DEBUG := fatal-criticals
+preview: export NO_AT_BRIDGE := 1
+preview:
+	@set -eu; case "$$BOARD" in mars|visionfive2) ;; *) echo "expected BOARD=visionfive2 or BOARD=mars" >&2; exit 2;; esac; \
+	    export GTK_PREVIEW_DIR="build/previews/$$BOARD"; \
+	    for size in 800x480 1024x600 1366x768; do \
+	        xvfb-run -a -s "-screen 0 $${size}x24" python3 -B tests/gtk-smoke.py; \
+	    done; echo "Previews in $$GTK_PREVIEW_DIR"
+
+fast:
+	bash scripts/fast-build.sh "$(BOARD)"
+endif
+
+pvr-mesa:
+	./scripts/build-pvr-mesa.sh
+
+stage-dtb:
+	@set -eu; source "board/$(BOARD)/profile.conf"; \
+	    dir="$$OUTPUT_ROOT/$(BOARD)"; mkdir -p "$$dir/release"; \
+	    install -m 0644 "$$dir/kernel/arch/riscv/boot/dts/starfive/$$KERNEL_DTB" "$$dir/release/$$KERNEL_DTB"

@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Exercise cache selection and write/restore on isolated board files."""
+import copy
+import io
+import hashlib
+import lzma
+from importlib.util import module_from_spec, spec_from_file_location
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import tarfile
+import unittest
+from unittest.mock import patch
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = spec_from_file_location("cache", ROOT / "scripts/build-cache.py")
+cache = module_from_spec(spec)
+spec.loader.exec_module(cache)
+
+
+mac_spec = spec_from_file_location("mac_build", ROOT / "scripts/mac-build.py")
+mac = module_from_spec(mac_spec)
+mac_spec.loader.exec_module(mac)
+
+
+class MacBuild(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.out = self.root / "export"
+        self.file = self.root / "transfer.tar"
+        self.base = "build/fast-123/mars"
+        self.image = self.base + "/image/demo.img"
+        image_data = b"sample disk"
+        checksum = hashlib.sha256(image_data).hexdigest()
+        self.entries = {
+            self.image: image_data,
+            self.image + ".sha256": (checksum + "  demo.img\n").encode(),
+            self.base + "/u-boot/u-boot.img": b"u-boot",
+            self.base + "/u-boot/u-boot-dtb.img": b"u-boot with DTB",
+        }
+
+    def pack(self, members):
+        with tarfile.open(self.file, "w") as archive:
+            for name, data in members.items():
+                info = tarfile.TarInfo(name)
+                if data is None:
+                    info.type = tarfile.SYMTYPE
+                    info.linkname = "/tmp"
+                    archive.addfile(info)
+                else:
+                    info.size = len(data)
+                    archive.addfile(info, io.BytesIO(data))
+
+    def manifest(self):
+        lines = ["board=mars", "image_format=raw", "artifacts:"]
+        for name, data in self.entries.items():
+            lines.append(hashlib.sha256(data).hexdigest() + "  " + name)
+        self.entries[self.base + "/build-manifest.txt"] = "\n".join(lines).encode()
+
+    def test_receive_verified_image_and_checksum(self):
+        self.manifest()
+        self.pack(self.entries)
+        path = mac.receive(self.file, self.out, "mars", "fast")
+        self.assertEqual(path, Path(self.base))
+        self.assertEqual((self.out / self.image).read_bytes(), b"sample disk")
+
+    def test_corrupted_return_is_not_published(self):
+        self.manifest()
+        self.entries[self.image] = b"corrupt"
+        self.pack(self.entries)
+        with self.assertRaisesRegex(ValueError, "SHA-256"):
+            mac.receive(self.file, self.out, "mars", "fast")
+
+    def test_reject_mismatched_checksum_sidecar(self):
+        self.entries[self.image + ".sha256"] = b"invalid  demo.img\n"
+        self.manifest()
+        self.pack(self.entries)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            mac.receive(self.file, self.out, "mars", "fast")
+
+    def test_reject_raw_image_for_xz_request(self):
+        self.manifest()
+        self.pack(self.entries)
+        with self.assertRaisesRegex(ValueError, "image format"):
+            mac.receive(self.file, self.out, "mars", "fast", "xz")
+
+    def test_reject_second_flashable_image(self):
+        self.entries[self.base + "/image/other.img"] = b"extra disk"
+        self.manifest()
+        self.pack(self.entries)
+        with self.assertRaisesRegex(ValueError, "one flashable"):
+            mac.receive(self.file, self.out, "mars", "fast")
+
+    def test_compressed_image_with_uncompressed_uboot_files(self):
+        compressed = self.image + ".xz"
+        self.entries[compressed] = self.entries.pop(self.image)
+        self.entries[compressed + ".sha256"] = self.entries.pop(self.image + ".sha256").replace(
+            b"demo.img", b"demo.img.xz")
+        self.manifest()
+        name = self.base + "/build-manifest.txt"
+        self.entries[name] = self.entries[name].replace(b"image_format=raw", b"image_format=xz")
+        self.pack(self.entries)
+        result = mac.receive(self.file, self.out, "mars", "fast", "xz")
+        self.assertEqual(result, Path(self.base))
+
+    def test_reject_other_board_in_manifest(self):
+        self.manifest()
+        name = self.base + "/build-manifest.txt"
+        self.entries[name] = self.entries[name].replace(b"board=mars", b"board=visionfive2")
+        self.pack(self.entries)
+        with self.assertRaisesRegex(ValueError, "board"):
+            mac.receive(self.file, self.out, "mars", "fast")
+
+    def test_reject_links_and_wrong_board(self):
+        for name, data in [(self.image, None), ("build/fast-123/visionfive2/test", b"test"),
+                           (self.base + "/../../file", b"test"), ("/tmp/test", b"test")]:
+            self.pack({name: data})
+            with self.assertRaises(ValueError):
+                mac.receive(self.file, self.out, "mars", "fast")
+        self.assertFalse(self.out.exists())
+
+    def test_preview_only_returns_selected_board(self):
+        previews = {f"build/previews/mars/{name}-{size}.png": b"\x89PNG\r\n\x1a\n"
+                    for name in mac.PREVIEW_PAGES for size in mac.SIZES}
+        self.pack(previews)
+        with self.assertRaises(ValueError):
+            mac.receive(self.file, self.out, "visionfive2", "preview")
+        path = mac.receive(self.file, self.out, "mars", "preview")
+        self.assertEqual(path, Path("build/previews/mars"))
+
+    def test_truncated_previews_are_not_published(self):
+        self.pack({"build/previews/mars/user-800x480.png": b"\x89PNG\r\n\x1a\n"})
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            mac.receive(self.file, self.out, "mars", "preview")
+
+    def test_startup_timeout_keeps_console(self):
+        tmp = self.root / "vm"
+        tmp.mkdir()
+        (self.root / "edk2-arm-vars.fd").touch()
+        (tmp / "console.log").write_text("waiting for cloud-init\n")
+        with patch.object(mac, "CACHE", self.root), patch.object(mac, "STARTUP_SECONDS", 0), \
+                patch.object(mac.subprocess, "Popen") as launch:
+            vm = launch.return_value.__enter__.return_value
+            vm.poll.return_value = None
+            with self.assertRaisesRegex(RuntimeError, "startup timed out"):
+                mac.boot(tmp, self.root, "preview")
+            vm.terminate.assert_called_once()
+        self.assertIn("cloud-init", (self.root / "last-failure.log").read_text())
+
+    def test_request_is_limited_to_build_options(self):
+        with patch.object(mac, "CACHE", self.root), patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(mac.request("mars", "fast"), ["mars", "fast", "xz", "4", "1", "release", "0"])
+            (self.root / "proxy-port").write_text("10808\n")
+            self.assertEqual(mac.request("mars", "fast")[-1], "10808")
+            os.environ["JH7110_PROXY_PORT"] = "0"
+            self.assertEqual(mac.request("mars", "fast")[-1], "0")
+            for key, value in (("XZ_THREADS", "0"), ("XZ_PRESET", "10"), ("BUILD_TYPE", "prod"),
+                               ("IMAGE_FORMAT", "gz"), ("JH7110_PROXY_PORT", "99999")):
+                with patch.dict(os.environ, {key: value}), self.assertRaises(ValueError):
+                    mac.request("mars", "fast")
+
+
+class Cache(unittest.TestCase):
+    def setUp(self):
+        # A simulated hit or failure must not look like the real build's log.
+        for stream in ("sys.stdout", "sys.stderr"):
+            capture = patch(stream, new_callable=io.StringIO)
+            capture.start()
+            self.addCleanup(capture.stop)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.build = self.root / "build"
+        self.folder = self.root / "cache/bsp-mars-key"
+        self.target = self.root / "another"
+        self.dtb = cache.profile("mars")[0]
+
+    def populate(self):
+        items = cache.REQUIRED + [
+            "kernel/arch/riscv/boot/dts/starfive/" + self.dtb,
+            "packages/linux-image-6.12_1_riscv64.deb",
+            "packages/linux-headers-6.12_1_riscv64.deb",
+            "u-boot/spl/u-boot-spl.bin",
+        ]
+        for name in items + ["packages/jh7110-pvr-rogue.deb", "rootfs/etc/hostname", "kernel/vmlinux"]:
+            dest = self.build / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(name)
+        return sorted(items)
+
+    def test_reuses_deliverables_only(self):
+        items = self.populate()
+        cache.save_bsp(self.folder, self.build, self.dtb)
+        stamp = self.folder.stat().st_ino
+        cache.save_bsp(self.folder, self.build, self.dtb)
+        self.assertEqual(stamp, self.folder.stat().st_ino)
+        self.assertTrue(cache.restore_bsp(self.folder, self.target, self.dtb))
+        files = sorted(str(p.relative_to(self.target)) for p in self.target.rglob("*") if p.is_file())
+        self.assertEqual(files, items)
+        for name in items:
+            self.assertEqual((self.target / name).read_text(), name)
+        with self.assertRaises(ValueError):
+            cache.restore_bsp(self.folder, self.target, self.dtb)
+
+    def test_invalid_cache_is_rebuilt_and_previous_contents_kept(self):
+        self.populate()
+        cache.save_bsp(self.folder, self.build, self.dtb)
+        (self.folder / cache.REQUIRED[0]).write_text("damaged")
+        self.assertFalse(cache.restore_bsp(self.folder, self.target, self.dtb))
+        self.assertFalse(self.target.exists())
+        cache.save_bsp(self.folder, self.build, self.dtb)
+        self.assertTrue(cache.restore_bsp(self.folder, self.target, self.dtb))
+        backup, = self.folder.parent.glob("*.invalid-*/original")
+        self.assertEqual((backup / cache.REQUIRED[0]).read_text(), "damaged")
+
+    def test_mismatched_board_or_modified_manifest_is_a_miss(self):
+        self.populate()
+        cache.save_bsp(self.folder, self.build, self.dtb)
+        self.assertFalse(cache.restore_bsp(self.folder, self.target, cache.profile("visionfive2")[0]))
+        manifest = self.folder / "manifest.json"
+        saved = json.loads(manifest.read_text())
+        saved["files"]["../unrelated"] = "wrong"
+        manifest.write_text(json.dumps(saved))
+        self.assertFalse(cache.restore_bsp(self.folder, self.target, self.dtb))
+        self.assertFalse(self.target.exists())
+
+    def test_duplicate_or_missing_image_is_refused(self):
+        self.populate()
+        package = self.build / "packages/linux-image-6.12_1_riscv64.deb"
+        extra = self.build / "packages/linux-image-6.11_1_riscv64.deb"
+        shutil.copy2(package, extra)
+        with self.assertRaises(ValueError):
+            cache.save_bsp(self.folder, self.build, self.dtb)
+        package.unlink()
+        extra.unlink()
+        with self.assertRaises(ValueError):
+            cache.save_bsp(self.folder, self.build, self.dtb)
+        self.assertFalse(self.folder.exists())
+
+    def test_cache_and_output_links_are_refused(self):
+        self.populate()
+        cache.save_bsp(self.folder, self.build, self.dtb)
+        self.target.mkdir()
+        (self.target / "kernel").symlink_to(self.build / "kernel", target_is_directory=True)
+        with self.assertRaises(ValueError):
+            cache.restore_bsp(self.folder, self.target, self.dtb)
+        file = self.folder / cache.REQUIRED[0]
+        file.unlink()
+        file.symlink_to(self.build / cache.REQUIRED[0])
+        self.assertFalse(cache.restore_bsp(self.folder, self.target, self.dtb))
+
+    def test_mount_guard_handles_spaces_nested_mounts_and_command_errors(self):
+        root = self.root / "directory with spaces"
+        root.mkdir()
+        stub = self.root / "findmnt"
+        stub.write_text('#!/bin/sh\nprintf "%s" "$MOUNTS"\nexit "$RESULT"\n')
+        stub.chmod(0o755)
+        for item, status, safe in ((str(root), 0, False), (str(root / "dev"), 0, False),
+                                   (str(root) + "-other", 0, True), ("/", 0, True), ("/", 1, False)):
+            env = dict(os.environ, PATH=f"{self.root}:{os.environ['PATH']}",
+                       MOUNTS=json.dumps({"filesystems": [{"target": item}]}), RESULT=str(status))
+            result = subprocess.run(["bash", "-o", "pipefail", "-c",
+                                     'source scripts/lib/bootstrap.sh; check_no_mounts "$1"',
+                                     "check", str(root)], cwd=ROOT, env=env, capture_output=True)
+            self.assertEqual(result.returncode == 0, safe, item)
+
+    def test_raw_and_compressed_output_have_distinct_checksums(self):
+        if not (shutil.which("sha256sum") and shutil.which("xz")):
+            self.skipTest("requires xz and sha256sum")
+        for name in ("board", "configs"):
+            shutil.copytree(ROOT / name, self.root / name)
+        script = self.root / "scripts/compress-image.sh"
+        script.parent.mkdir()
+        shutil.copy2(ROOT / "scripts/compress-image.sh", script)
+        images = self.root / "build/fast-qa/mars/image"
+        images.mkdir(parents=True)
+        raw = images / "jh7110-desktop-mars-8g.img"
+        data = b"board image" * 256
+        raw.write_bytes(data)
+
+        def package(fmt, **options):
+            env = dict(os.environ, JH7110_BUILD_ID="fast-qa", IMAGE_FORMAT=fmt,
+                       XZ_THREADS="1", XZ_PRESET="1")
+            return subprocess.run(["bash", str(script), "mars"], env={**env, **options},
+                                  capture_output=True, text=True)
+
+        self.assertNotEqual(package("invalid").returncode, 0)
+        self.assertNotEqual(package("xz", XZ_PRESET="10").returncode, 0)
+        self.assertNotEqual(package("xz", XZ_THREADS="0").returncode, 0)
+        xz = Path(str(raw) + ".xz")
+        for fmt, image in (("raw", raw), ("xz", xz)):
+            run = package(fmt)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            check = Path(str(image) + ".sha256")
+            self.assertEqual(check.read_text(),
+                             f"{hashlib.sha256(image.read_bytes()).hexdigest()}  {image.name}\n")
+            self.assertEqual(check.stat().st_mode & 0o777, 0o644)
+            self.assertNotEqual(package(fmt).returncode, 0)
+            if fmt == "raw":
+                self.assertFalse(xz.exists())
+        self.assertEqual(lzma.decompress(xz.read_bytes()), data)
+        self.assertEqual(raw.read_bytes(), data)
+        self.assertFalse(list(images.glob(".checksum-*")))
+
+    def test_input_scope(self):
+        lock = yaml.safe_load((ROOT / "sources.lock").read_text())
+        mars, vf2 = cache.profile("mars"), cache.profile("visionfive2")
+        for name in ("configs", "board", "dts"):
+            shutil.copytree(ROOT / name, self.root / name)
+        for name in cache.BSP_FILES + cache.BASE_FILES:
+            dest = self.root / name
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / name, dest)
+        def keys(values=mars, inputs=lock):
+            return cache.keys("mars", values, inputs)
+        with patch.object(cache, "ROOT", self.root), \
+                patch.dict(os.environ, BSP_SOURCE_DATE_EPOCH="1"), \
+                patch.object(cache, "packages", return_value=["tool=1"]), \
+                patch.object(subprocess, "check_output", return_value="compiler 1"):
+            first = keys()
+            second = cache.keys("visionfive2", vf2, lock)
+            self.assertEqual(first["base"], second["base"])
+            self.assertNotEqual(first["bsp"], second["bsp"])
+            # Neither an overlay edit nor the per-run folder moves these keys.
+            overlay = self.root / "rootfs/overlay"
+            overlay.mkdir()
+            (overlay / "desktop").write_text("updated")
+            run = list(mars)
+            run[4] = "build/fast-2"
+            self.assertEqual(keys(run), first)
+            run[5] = "2.0.0"
+            self.assertNotEqual(keys(run)["bsp"], first["bsp"])
+            updated = copy.deepcopy(lock)
+            updated["sources"][mars[1]]["commit"] = "tag"
+            self.assertNotEqual(keys(inputs=updated)["bsp"], first["bsp"])
+            self.assertEqual(keys(inputs=updated)["base"], first["base"])
+            (self.root / "rootfs/packages/desktop.list").write_text("xfce4\n")
+            self.assertNotEqual(keys()["base"], first["base"])
+            self.assertEqual(keys()["bsp"], first["bsp"])
+            (self.root / "scripts/lib/pvr-platform.patch").write_text("new patch")
+            self.assertNotEqual(keys()["bsp"], first["bsp"])
+            run[-2] = "wrong-suite"
+            with self.assertRaises(ValueError):
+                keys(run)
+
+
+if __name__ == "__main__":
+    unittest.main()

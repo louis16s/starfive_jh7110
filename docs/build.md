@@ -4,7 +4,92 @@ The current pipeline produces board-specific image build candidates. A successfu
 
 ## Host baseline
 
-The supported build host is Ubuntu 24.04 x86_64. The final build will install the cross compiler, qemu-user-static/binfmt, image tools, device-tree compiler, `mmdebstrap`/`debootstrap`, `xz`, `squashfs-tools`, `dosfstools`, `parted`/`sgdisk`, `shellcheck` and Python YAML support in a dedicated CI environment.
+GitHub Actions uses Ubuntu 24.04 x86_64. A Debian 13 host with a static
+`qemu-riscv64` also works. Use a full Git checkout. The local build needs
+sudo for chroots, loop devices and filesystem assembly. The following
+Ubuntu packages match the image job.
+
+~~~sh
+sudo apt-get update
+sudo apt-get install arch-test bc binfmt-support bison build-essential ccache \
+  debhelper device-tree-compiler dosfstools dwarves e2fsprogs flex gdisk \
+  git curl file debian-archive-keyring initramfs-tools libelf-dev libgnutls28-dev \
+  libncurses-dev libssl-dev mmdebstrap mount patch qemu-user-static rsync \
+  gcc-riscv64-linux-gnu libc6-dev-riscv64-cross libpython3-dev python3-setuptools \
+  python3-yaml swig u-boot-tools util-linux xz-utils zstd
+sudo update-binfmts --enable
+make host-check
+~~~
+
+## Apple Silicon
+
+Use a full Git checkout, Xcode Command Line Tools and Python 3.9 or newer.
+Install the host tools once. Run the same `preview` and `fast` targets as on Linux.
+
+~~~sh
+brew install qemu cdrtools
+make BOARD=visionfive2 preview
+make BOARD=visionfive2 fast IMAGE_FORMAT=raw
+~~~
+
+The first command that needs Linux downloads and verifies a pinned Debian 13
+cloud image. QEMU uses HVF, up to six cores, 6 GiB RAM and a sparse 50 GiB disk
+in `cache/macos-arm64-v1/`. Keep this directory for later builds. The first image
+for a board still needs its source downloads and BSP compilation. Subsequent
+previews work offline. Builds sharing this disk run one at a time.
+
+The guest reads a bundle of HEAD and the combined staged and unstaged changes
+to tracked files. Run `git add -N -- path/to/new-file` for new inputs.
+No host directories are mounted and no SSH or host sudo is required. For an
+HTTP proxy on the Mac, set `JH7110_PROXY_PORT=10808` for the make command or
+save the port number in `cache/macos-arm64-v1/proxy-port`. Set the variable
+to `0` to disable this proxy.
+
+The Mac verifies the returned artifacts before placing them in
+`build/fast-XXXXXXXX/<board>/`. Only the requested image format is transferred.
+Run `shasum -a 256 -c *.sha256` in its `image/` directory before flashing.
+For troubleshooting, see `cache/macos-arm64-v1/last-failure.log` after a guest
+failure. The Linux host checks and individual build targets below require Linux.
+
+## Preview a UI change
+
+~~~sh
+# Linux only
+sudo apt-get install python3-gi gir1.2-gtk-3.0 xvfb xauth fonts-noto-cjk adwaita-icon-theme librsvg2-common
+make BOARD=mars preview
+~~~
+
+The preview reads the board profile and runs the GTK setup pages in Xvfb at
+800×480, 1024×600 and 1366×768. It simulates networking, hardware and the
+setup backend. It also renders the Chinese and English board information
+windows. Look under `build/previews/mars/` for PNGs. No account is created.
+On Actions, select `preview_only` to run preflight and download the images
+from `jh7110-setup-previews` without starting the image jobs.
+
+## Fast local builds
+
+~~~sh
+make BOARD=visionfive2 fast
+make BOARD=mars fast
+~~~
+
+Choose one command or run `./build.sh all fast` sequentially. The console
+prints the new `build/fast-XXXXXXXX/<board>` directory. Look under `image/` for
+the .img.xz and its checksum, `packages/` for Debian packages and `release/` for
+the selected DTB. Keep `cache/` and `sources/` to accelerate later builds.
+`XZ_PRESET=6 make BOARD=mars fast` trades more compression time for a smaller
+download. The normal fast preset is 1. For a local SD card, run
+`make BOARD=mars fast IMAGE_FORMAT=raw` to keep the uncompressed image
+and its SHA-256 without the XZ pass. From the output `image/` directory,
+run `sha256sum -c *.sha256` before writing. Every build has a new directory.
+Allow room for the expanded rootfs, image, kernel and archives.
+
+If the build host uses an HTTP proxy, export `http_proxy`, `https_proxy`
+and `no_proxy` before invoking `make`. The rootfs step passes those settings
+through sudo to the bootstrap process. Runtime mirror settings are separate.
+
+A full manual build uses the individual targets below in a fresh checkout.
+The `image` target alone assembles previously prepared inputs.
 
 ## Validate a profile
 
@@ -34,8 +119,8 @@ make BOARD=mars fetch
 Then the individual BSP components can be built when an Ubuntu x86_64 host with a RISC-V cross toolchain is available:
 
 ```sh
-make BOARD=visionfive2 uboot
 make BOARD=visionfive2 opensbi
+make BOARD=visionfive2 uboot
 make BOARD=visionfive2 kernel
 make BOARD=visionfive2 gpu-package
 ```
@@ -98,8 +183,9 @@ The rootfs builder uses the Debian Trixie snapshot recorded in `configs/common.c
 The Linux build host must provide `mmdebstrap`, `qemu-riscv64-static`, `rsync`, the `riscv64-linux-gnu` cross compiler and `dtc`:
 
 ```sh
-make BOARD=visionfive2 rootfs
-make BOARD=mars rootfs
+make BOARD=visionfive2 gpu-package
+sudo make BOARD=visionfive2 rootfs
+./scripts/verify-rootfs-login.sh visionfive2
 ```
 
 The result is a directory rootfs under `build/<board>/rootfs/rootfs`. The builder removes machine-id, SSH host keys and the dpkg/apt logs that record when each package was installed, enables the common services, creates a locked `root` account, installs the selected board's licensed `jh7110-pvr-rogue` package when it has been built, and installs `jh7110-prepare.service` plus the graphical setup (`jh7110-oobe`, its socket-activated root backend, and the greeter wrapper). `jh7110-console-setup.service` is installed but deliberately not enabled: it is the recovery path for a board whose desktop will not start. The logs go because a log line is content and the image passes that pin timestamps can only reach metadata; machine-id and host keys are per-installation secrets that systemd and the preparation unit create on the board. The builder also writes the board's own `/etc/hostname` and `/etc/hosts` with the same functions the board runs, over the copies mmdebstrap takes from the build host, so the image carries the board's name rather than the runner's.
@@ -111,16 +197,17 @@ The default timezone is `Asia/Shanghai` (UTC+8). Both `zh_CN.UTF-8` and
 English fallback chain `zh_CN:zh:en_US:en`. These values are written to the
 rootfs and recorded in `build-manifest.txt`.
 
-The build uses the locked Debian snapshots above. The installed image uses
-deb822 APT sources with the Tsinghua mainland mirror first and Debian official
-endpoints second, so normal `apt update`/`apt upgrade` can fall back when the
-mainland mirror is unavailable. `jh7110-mirror status` checks the mainland
-endpoints; `jh7110-mirror mainland` and `jh7110-mirror official` change the
-priority order without changing the locked build snapshot.
+The build uses a pinned Debian snapshot and generates the configured locales.
+The installed system uses signed APT archives with `mirror+file` priorities.
+Tsinghua is first for regular updates, Debian is first for security updates.
+Use `sudo jh7110-mirror auto` to restore failover. The `mainland` and `official`
+modes select one provider. pip uses the Tsinghua index in `/etc/pip.conf`.
+The dpkg rules in `60-jh7110-languages` keep Chinese and English gettext
+catalogs during installation and upgrades.
 
 ## Phase 5 removable-media image
 
-The image assembler creates a GPT image with a 512 MiB FAT32 `/boot` partition and an ext4 root partition. The image size is a board-profile setting, not a target storage assumption. OpenSBI/U-Boot remain in the board's SPI-NOR boot path; the image carries the kernel, initrd, DTB and `extlinux.conf` only.
+The image assembler creates a GPT image with a 256 MiB FAT32 `/boot` partition and an ext4 root partition. The image size is a board-profile setting, not a target storage assumption. OpenSBI/U-Boot remain in the board's SPI-NOR boot path; the image carries the kernel, initrd, DTB and `extlinux.conf` only.
 
 Once the board's SPI-NOR contains a working board-specific U-Boot and its saved
 environment selects `mmc 1:1` `/extlinux/extlinux.conf`, updating the image on
@@ -130,64 +217,50 @@ board-specific SPL/FIT pair only after SPI-NOR corruption, an erased U-Boot
 environment, a changed partition/boot protocol, or an explicitly selected
 bootloader update. Never use the other board's payload.
 
-Before assembly, install one kernel package into the rootfs so that an initrd exists. An explicitly generated initrd can also be supplied:
+Before assembly, install one kernel package into the rootfs so that an initrd exists. Use the same board at every stage. To supply an existing initrd, pass `INITRD_PATH=/absolute/path/to/initrd.img` to the image target.
 
 ```sh
 sudo make BOARD=visionfive2 install-kernel
+make BOARD=visionfive2 stage-dtb
 sudo make BOARD=visionfive2 image
-sudo INITRD_PATH=/absolute/path/to/initrd.img make BOARD=visionfive2 image
-sudo INITRD_PATH=/absolute/path/to/initrd.img make BOARD=mars image
+sudo make BOARD=visionfive2 compress
+sudo make BOARD=visionfive2 manifest
 ```
 
 The script refuses to assemble an image when the board DTB, kernel Image or initrd is missing. It writes the root partition PARTUUID into both `fstab` and `extlinux.conf`, so the image is not tied to `/dev/mmcblk*` naming.
 
 ## CI and releases
 
-`.github/workflows/build.yml` uses Ubuntu 24.04 x86_64, caches the locked source checkouts, compiler objects and the PVR archive, builds each selected board independently, and uploads the compressed image, kernel `.deb` files, PVR `.deb` and manifest. `.github/workflows/release.yml` invokes the same reusable build on `v*` tags and publishes both board artifacts. The PVR package is generated from the exact StarFive archive in `sources.lock`; its redistribution is covered by the project owner's explicit license authorization and is recorded in the package `SOURCE` file.
+Select `all`, `visionfive2` or `mars` in **Build JH7110 Desktop**. CI runs host
+regressions and headless GTK checks, then starts one job per requested board.
+Each job checks the actual rootfs it will assemble. A cold `all` build can
+bootstrap both boards at once. One job uploads the shared Debian cache.
+The artifact contains a manifest, checksummed image, packages and boot files.
+`build_type` changes artifact naming only.
 
-CI build success is not a hardware acceptance result. GPU acceleration,
-Vulkan/OpenGL, HDMI 1080p60, Wayland and audio must be tested on physical VF2
-and Mars boards. The licensed PVR package is now integrated into the build,
-but its package/install success cannot prove the board-specific kernel ABI,
-firmware initialization or physical HDMI link; until those tests are recorded,
-the image remains a desktop build candidate with possible board-specific
-rendering issues.
+Manual dispatch defaults to `fast_build`. Both fast modes use zstd level 3 for
+the PVR runtime package to speed up packing and installation. Tag releases, `publish_release`
+and calls without fast mode use a fresh Debian bootstrap, a full BSP compile
+and xz preset 6. They still verify the pinned PVR download. No hardware result
+is implied by a successful job.
 
-## Build entry points
+| Input change | Work on the next fast run |
+| --- | --- |
+| Wizard, systemd units, desktop or mirror config | Apply the current overlay, install packages, check login, create a new initrd and image |
+| Debian snapshot, package lists, supported locales or bootstrap tools | Also refresh the common pre-overlay Debian base |
+| Kernel, bootloader, toolchain, board DTS, patches or compiler flags | Also rebuild board binaries with ccache where available |
 
-### CI performance
+The base uses the snapshot timestamp. It excludes board identity, host keys and
+login state. A tar archive preserves hardlinks, owners, ACLs and capabilities.
+BSP timestamps come from the most recent commit touching its build scripts or
+board inputs. The keys also cover the selected locked references, compiler and
+package versions. The ESWIN Wi-Fi module uses the BSP timestamp so a new
+wall-clock time cannot invalidate its compiler cache. The manifest records
+both image and BSP epochs and the SHA-256 of any tracked working-tree patch.
+A SHA-256 mismatch triggers reconstruction. Locally, damaged entries are kept
+alongside the replacement under an `.invalid-` suffix. Use only trusted caches.
 
-The failed run 34366689840 spent 6.7–8.8 minutes fetching sources,
-12.6–13.8 minutes building bootloaders/kernel packages, and 11.5–12.8 minutes
-building each rootfs. These are baseline measurements, not promised savings.
-
-CI now saves locked source checkouts immediately after fetching and saves a
-separate 1 GiB compiler cache per board before starting the rootfs. Kernel,
-U-Boot and OpenSBI explicitly invoke ccache when `USE_CCACHE=1`; local builds
-default to the compiler directly. Compiler content checking protects against
-toolchain changes. A unique cache key per run allows new objects to be saved,
-with prefix fallback to a previous cache. Cache statistics are printed after
-compilation; compare warm-run timings with the baseline to measure benefit.
-
-Single-board requests allocate only that board's job. Both boards remain
-parallel for `all`. The unused standalone modules installation was removed;
-`bindeb-pkg` still stages modules into the Debian image package. Uploads use
-compression level zero because image and package payloads are already compressed.
-
-The rootfs is still independently built under QEMU for each board. Sharing a
-pristine rootfs and identical kernel outputs is a further optimization, but
-requires separate artifact handoff and cache invalidation for package manifests,
-snapshot, overlays, configuration and build scripts. Full rootfs caching has
-not been enabled, so stale board identity and packages cannot bypass construction.
-The fixed Debian Snapshot is retried up to three times with APT transport
-retries; a transient 5xx response therefore does not immediately discard the
-whole build.
-The `debug` input currently labels the build; it does not yet select a distinct
-kernel debug configuration.
-
-```sh
-./build.sh visionfive2 image
-./build.sh mars image
-make BOARD=visionfive2 image
-make BOARD=mars image
-```
+Build the optional private PowerVR runtime separately with `make pvr-mesa` or
+the **Build optional JH7110 PowerVR Mesa** workflow. See
+[the GPU notes](graphics.md) and `.github/workflows/pvr-mesa.yml` for the
+additional cross-build dependencies.

@@ -7,23 +7,24 @@
 
 两块板共用 Debian Trixie riscv64 rootfs、软件包清单和构建流程，但分别使用自己的 DTB、U-Boot/启动配置、存储布局和板级参数。Mars 不会复用 VisionFive 2 的 DTB。
 
-## 当前状态
+## 快速开始
 
-2026-09-13 的构建（提交 `114e35ba`，board=mars）成功生成镜像和内核 Debian 包：
+Linux 请先按[构建说明](docs/build.md)安装依赖。Apple 芯片的 Mac 安装好 Xcode 命令行工具后，运行 `brew install qemu cdrtools`。两种主机使用相同的命令，板型可选 `mars` 或 `visionfive2`。
 
-- jh7110-desktop-mars-8g.img.xz（另有 .sha256）
-- linux-image-6.12.5+_1.0.0_riscv64.deb
-- linux-headers-6.12.5+_1.0.0_riscv64.deb
-- linux-libc-dev_1.0.0_riscv64.deb
-- jh7110-pvr-rogue_1.19.6345021-3_riscv64.deb（已安装进镜像）
-- u-boot、SPL、fw_dynamic.bin、jh7110-milkv-mars.dtb 和 build-manifest.txt
+| 目的 | 命令 | 输出 |
+| --- | --- | --- |
+| 查看首次设置和板卡菜单 | `make BOARD=mars preview` | 三种屏幕尺寸的 PNG，无需内核和 root 权限 |
+| 本地写卡 | `make BOARD=mars fast IMAGE_FORMAT=raw` | 校验过的 `.img` 和 SHA-256，省去压缩 |
+| 打包分享 | `make BOARD=mars fast` | `.img.xz` 和 SHA-256 |
+| 依次构建两块板 | `./build.sh all fast` | 两套板级产物，复用同一份 Debian 基础系统 |
 
-本次只构建了 Mars；VisionFive 2 的镜像要再派发一次 `board=visionfive2`
-或 `board=all` 的构建。
+只改界面时先用 `preview`，打开 `build/previews/<board>/` 即可看图。首次生成镜像需要下载锁定的 Debian 软件包并编译内核。Linux 保留 `cache/` 和 `sources/` 即可复用缓存。
 
-镜像已经包含 Debian 基础系统、XFCE、LightDM、Firefox ESR、Python 3、开发工具、PipeWire、NetworkManager、Podman、Mesa 图形工具、硬件诊断工具，以及获授权的 StarFive PVR runtime。
+在 Mac 上，构建脚本会自动准备一台 Debian 13 虚拟机，编译缓存保存在 `cache/macos-arm64-v1/`。无需在 Mac 上执行 sudo 或配置 SSH。使用本地 HTTP 代理时，可以运行 `JH7110_PROXY_PORT=10808 make BOARD=mars fast IMAGE_FORMAT=raw`。设为 `0` 可关闭代理。构建会包括已跟踪文件的本地修改。首次加入的新文件请先执行 `git add -N -- 文件路径`。
 
-构建成功不等于实板验收成功。当前仓库仍需在实际 VisionFive 2 和 Mars 上验证 HDMI 1080p60、GPU 硬件渲染、Vulkan、VPU、音频、USB 外设和桌面启动。
+GitHub Actions 的 **Build JH7110 Desktop** 支持勾选 `preview_only`，仅运行预检并上传 `jh7110-setup-previews`，不生成镜像。生成镜像时默认勾选 `fast_build`。仅调整桌面、登录界面或运行时软件源后，缓存命中即可跳过 Debian 引导安装和内核、OpenSBI、U-Boot 编译。每次都会重新配置板型、安装驱动、检查登录所需组件并生成镜像。标签发布和 `publish_release` 始终走完整构建。
+
+本地每次输出到新的 `build/fast-*/<board>/`，镜像和 SHA-256 位于 `image/`。镜像使用 XFCE、LightDM、Firefox ESR 中文版、Fcitx 5 拼音、PipeWire、NetworkManager 和 PowerVR 运行库。HDMI 热插拔、GPU 加速、媒体编解码和实体外设仍需在两块板上分别验收。
 
 历史上 build-36 的根文件系统 `/lib` 链接被内核包解包破坏，缺少运行时 ELF 加载器，
 那个镜像不能作为可启动版本使用；修复过程见 [启动排查](docs/boot-regression.md)。
@@ -34,7 +35,7 @@
 它，于是镜像里的 agetty 起来后没有程序接管终端——串口打印完内核日志就不再出现提示。
 现在 `rootfs/packages/base.list` 显式包含 `login`，rootfs 构建在 chroot 里断言
 `/bin/login`、`/etc/pam.d/login`、agetty、`serial-getty@ttyS0.service` 和已 enable
-的 `ssh.service`，CI 还会在编译内核之前先只构建 rootfs 并跑一遍
+的 `ssh.service`。CI 在组装镜像前还会运行
 `scripts/verify-rootfs-login.sh`。
 
 ## 默认账户与开机密码
@@ -43,7 +44,7 @@
 root 锁死，首次启动由用户创建一个普通账户，桌面就以这个账户运行。
 
 首次启动会在 HDMI 上显示中文图形设置向导（GTK3，不是文本控制台），走完
-「欢迎 → 网络 → 设备名称 → 用户 → 地区 → SSH → 更新 → 硬件 → 确认 → 完成」
+「欢迎 → 网络 → 设备名称 → 账户 → 地区 → SSH → 更新 → 硬件 → 确认 → 完成」
 之后才切换到真正的登录界面；每一页显示什么、默认值是什么，见下文的
 「首次启动设置界面」。密码只从输入框经 Unix socket 交给 root 后端，再由管道
 送给 `chpasswd`，不会出现在命令行参数、日志、临时文件或镜像文件中。
@@ -113,22 +114,20 @@ sudo jh7110-prepare
 
 ## 首次启动设置界面
 
-第一次开机看到的不是登录界面，而是窗口标题为「JH7110 首次启动设置」的中文图形向导，
-顶部一排步骤条：欢迎 → 网络 → 设备名称 → 用户 → 地区 → SSH → 更新 → 硬件 → 确认 → 完成。
-每一页都带一句说明，写清楚这一项是做什么的、能不能跳过。
+第一次开机进入中文图形向导。顶部显示板卡名称、当前步骤和进度。按回车键可以在输入框之间切换或继续，完成后选择「前往登录」进入 LightDM。
 
 | 页面 | 界面内容 | 默认值 |
 | --- | --- | --- |
-| 欢迎 | 连接 root 后端、显示板卡型号，列出接下来会做的事；连不上时给出原因和「重新连接设置服务」 | 显示板卡名与板型（例：Milk-V Mars 8GB · mars） |
-| 网络 | 网线接入后自动通过 DHCP 配置；无线网络可点选并输入密码 | 可选，**可以跳过**，离线也能设置完 |
+| 欢迎 | 显示板卡名称并连接设置服务，连接失败可重试 | 简体中文、北京时间、拼音输入法 |
+| 网络 | 接入网线后自动通过 DHCP 获取并显示 IP 地址，也可选无线网络并输入密码 | 可跳过，支持离线设置 |
 | 设备名称 | 一个名称输入框，同步更新 `/etc/hosts`；只接受字母、数字和连字符 | `jh7110-mars` / `jh7110-vf2` |
-| 用户 | 卡片式账户表单，密码可显示/隐藏并实时提示长度和确认状态；折叠的「高级选项」里有显示名称和 root 说明 | 用户名 `jh7110`；密码至少 8 个字符 |
+| 账户 | 左侧设置用户名和可选显示名，右侧输入并确认密码。回车可切换输入框，离开页面时自动隐藏密码 | 密码至少 8 个字符，两次输入须一致 |
 | 地区 | 语言和区域、时区、键盘布局三个下拉框，后两个可以直接输入 | `zh_CN.UTF-8`、`Asia/Shanghai`、键盘 `us` |
 | SSH | 一个开关，附一句「root 登录始终被拒绝」 | **开启** |
 | 更新 | 只显示 `sudo apt update && sudo apt full-upgrade` 这句话，向导不会在设置过程中升级 | 永远不是阻塞项 |
 | 硬件 | 显示/GPU/内存/存储/网络/USB/音频/固件的检测结果和徽标，带「重新检测」按钮 | 结果只写本机 `/var/lib/jh7110/hardware.json` |
 | 确认 | 汇总设备名称、用户名、显示名称、语言、时区、键盘、SSH、网络；密码不在这里显示 | 按钮此时写着「开始设置」 |
-| 完成 | 依次应用上面的选择，最后写完成标记 | 失败停在那一页，可以「重试」 |
+| 完成 | 应用配置，启用 SSH 且已联网时显示局域网登录命令 | 成功后可「前往登录」，失败可「重试」 |
 
 默认值一览，全部来自板级参数，界面上都可以改：
 
@@ -152,7 +151,7 @@ SSH        开启，root 登录始终拒绝
 
 密码按**字符**而不是字节计算长度，三个汉字算三个字符；它只从输入框走到后端，
 完成后输入框立刻清空。输入框默认隐藏密码，也可点击「显示密码」检查输入。
-显示名称留空时与用户名相同；首次打开这一页时它预填用户名。
+用户名默认填入板级建议值。显示名称留空时，向导自动使用最终选定的用户名。
 
 没有显示器、没有 GTK、只有串口时走控制台设置（whiptail 界面，提示是英文的）：
 默认账户名同样取自板级 `DEFAULT_USER`，设备名默认值取自板级 `DEFAULT_HOSTNAME`，
@@ -192,14 +191,20 @@ htop btop
 
 ~~~text
 XFCE LightDM Thunar Mousepad file-roller
-Firefox ESR
+Firefox ESR firefox-esr-l10n-zh-cn fcitx5 fcitx5-pinyin
 network-manager-gnome blueman pavucontrol
-gnome-disk-utility xfce4-goodies
+gnome-disk-utility xfce4-terminal xfce4-power-manager xfce4-screensaver
 ~~~
 
 ### 音频与媒体
 
-PipeWire、WirePlumber、PulseAudio 兼容层、ALSA 工具、mpv、VLC、LibreOffice。
+预装 PipeWire、WirePlumber、PulseAudio 和 ALSA 兼容层、蓝牙音频支持和 mpv。按需安装办公套件、第二套播放器或完整 XFCE 插件集。
+
+~~~sh
+sudo apt update
+sudo apt install libreoffice libreoffice-l10n-zh-cn
+sudo apt install vlc xfce4-goodies
+~~~
 
 ### 硬件工具
 
@@ -222,22 +227,28 @@ Chromium 当前没有预装。Debian Trixie riscv64 没有可直接使用的官�
 
 ## 软件源和大陆网络适配
 
-镜像构建阶段仍使用 `sources.lock` 中锁定的 Debian snapshot，保证构建可重复；安装到设备后的 APT 默认优先使用清华 Debian 镜像，并在镜像不可用时由 deb822 多 URI 配置自动回退到 Debian 官方镜像。安全更新同样配置了大陆镜像和 `security.debian.org` 官方回退。
+构建时从 `sources.lock` 指定的 Debian 快照安装软件。板上默认使用 APT 的 `mirror+file`，每个源按优先级重试，保留 Debian 签名验证。
 
-查看镜像连通性和当前配置：
+| 用途 | 首选 | 备用 |
+| --- | --- | --- |
+| Debian 主仓与常规更新 | 清华 TUNA | deb.debian.org |
+| 安全更新 | security.debian.org | 清华 TUNA |
+| 时间同步 | ntp.aliyun.com | cn.pool.ntp.org |
+
+以下是独立命令。`status` 只检查配置和连通性，切换后运行 `sudo apt update`。
 
 ~~~sh
-sudo jh7110-mirror status
+jh7110-mirror status
+sudo jh7110-mirror auto       # 恢复自动回退
+sudo jh7110-mirror mainland   # 两个仓库均使用清华
+sudo jh7110-mirror official   # 两个仓库均使用 Debian 官方源
 ~~~
 
-切换顺序：
+Python 虚拟环境里的 pip 默认读取 `/etc/pip.conf` 中的清华 PyPI 镜像。临时切回官方源可用 `python -m pip install -i https://pypi.org/simple 包名`。系统 Python 由 APT 维护。
 
-~~~sh
-sudo jh7110-mirror mainland
-sudo jh7110-mirror official
-~~~
+系统默认简体中文、上海时区、美国英语键盘和 Fcitx 5 拼音，保留英文界面。按 **Ctrl + 空格** 切换中英文。网线接入后自动获取地址。创建账户后，若启用了 SSH 且已获取局域网 IPv4 地址，完成页会显示登录命令。
 
-APT 使用 HTTPS、Debian archive keyring 和重试机制；大陆镜像故障不会导致系统永久失去官方软件源。
+`/etc/dpkg/dpkg.cfg.d/60-jh7110-languages` 只过滤其他语言的 gettext 翻译文件。需要新增语言时，先调整该文件，再生成相应 locale 并重新安装需要翻译的软件包。
 
 ## 下载与校验
 
@@ -280,7 +291,7 @@ unzip -p jh7110-desktop-mars-release.zip image/jh7110-desktop-mars-8g.img.xz \
 sync
 ~~~
 
-镜像包含 GPT、FAT32 /boot 和 ext4 rootfs 分区。镜像不固定为 64GB；首次启动时 jh7110-prepare.service 使用 growpart 和 resize2fs 将根分区及 ext4 文件系统扩展到目标 TF 卡的最大可用空间。完成后可检查：
+镜像采用 GPT，包含 FAT32 启动分区和 ext4 根分区。当前镜像大小下限为 3.5 GiB，增加软件后会自动留出空间。首次启动时 `jh7110-prepare.service` 使用 growpart 和 resize2fs 将根分区及 ext4 文件系统扩展到目标 TF 卡的最大可用空间。完成后可用以下命令检查扩容和准备状态。
 
 ~~~sh
 lsblk
@@ -312,7 +323,7 @@ U-Boot、OpenSBI 和板级启动介质配置必须按板型区分。当前配置
 
 ## HDMI、GPU 和 VPU 状态
 
-内核构建会检查 DRM、StarFive display controller、Inno HDMI 和 IMG/PVR 内核选项，Mars 还会单独生成和检查 Mars desktop DTB。构建同时固化几项桌面必需的内核配置并逐项断言：`CMA_SIZE_MBYTES=512`（厂商 defconfig 用的是内核默认 16 MiB，不够一个 1080p 帧缓冲）、`CONFIG_HZ=250`、`CPU_FREQ_DEFAULT_GOV_SCHEDUTIL`，以及 `SECCOMP`/`SECCOMP_FILTER`。生成的 DTB 还要通过断言：必须存在不少于 256 MiB 的 `linux,cma` 默认池。
+内核构建会检查 DRM、StarFive display controller、Inno HDMI 和 IMG/PVR 内核选项，Mars 还会单独生成和检查 Mars desktop DTB。构建同时固化几项桌面必需的内核配置并逐项断言：`CMA_SIZE_MBYTES=512`（一个 1080p XRGB8888 帧缓冲约占 7.91 MiB，内核默认的 16 MiB 刚够双缓冲，显示、GPU 和视频还需要额外空间）、`CONFIG_HZ=250`、`CPU_FREQ_DEFAULT_GOV_SCHEDUTIL`，以及 `SECCOMP`/`SECCOMP_FILTER`。生成的 DTB 还要通过断言：必须存在不少于 256 MiB 的 `linux,cma` 默认池。
 
 本次更新将 sources.lock 固定的 StarFive PVR DDK 1.19.6345021 制作为
 `jh7110-pvr-rogue` Debian 包，包含 IMG BXE-4-32 firmware、PVR userspace 和
@@ -330,22 +341,24 @@ systemctl status jh7110-pvr.service
 drm_info
 vulkaninfo
 eglinfo
-glmark2-x11        # X11 会话；另有 glmark2-wayland、glmark2-drm
+glmark2            # glmark2-x11 包提供的 X11 命令
+jh7110-gpu vulkan
+jh7110-gpu opencl
 ~~~
 
-图形测试方法和已知限制见 docs/graphics.md。若输出为 llvmpipe，表示使用 CPU 软件渲染，不是 GPU 硬件加速通过。
+可选 `jh7110-pvr-mesa` 扩展为单个进程提供 PowerVR EGL/GLES。安装后用 `jh7110-gpu egl` 检查离屏渲染和像素回读。默认 XFCE 会话继续使用系统 Mesa 和 X11 modesetting。查看[硬件验收与驱动安装](docs/graphics.md)。
 
 ## 构建
 
 代码回归测试可单独运行 `make test`，不需要交叉编译器、QEMU 或镜像制作工具。`make check` 在回归测试之外，还检查板级配置、构建主机工具和锁定的源码记录。
 
-主机优先支持 Ubuntu 24.04 x86_64。需要 mmdebstrap、QEMU riscv64 用户态、riscv64 交叉编译器、dtc、dpkg-deb 和常用构建工具。
+以下完整构建和检查命令在 Linux 上运行，推荐 Ubuntu 24.04 x86_64。需要 mmdebstrap、QEMU riscv64 用户态、riscv64 交叉编译器、dtc、dpkg-deb 和常用构建工具。
 
 ~~~sh
 ./build.sh visionfive2 check
 ./build.sh mars check
-make BOARD=visionfive2 image
-make BOARD=mars image
+make BOARD=visionfive2 fast
+make BOARD=mars fast
 ~~~
 
 源码版本固定在 sources.lock，不得使用 floating branch 或未锁定的 HEAD。
@@ -371,9 +384,7 @@ jh7110-welcome         # 桌面里的板卡说明（应用菜单 → JH7110 板�
 
 `jh7110-info` 是只读报告，缺失属性一律打印 unknown 或 SKIP，因为首次启动
 服务在 `set -e` 下用它记录硬件报告，诊断工具不能让启动失败。硬件不存在的
-能力应报告 SKIP，不能伪造为 PASS。GPU 测试只在 Vulkan 报软件渲染或没有
-PowerVR 证据时失败；OpenGL/EGL 报 llvmpipe 只记警告，因为 X11 走
-modesetting 且镜像默认 `AccelMethod none`，软件 GLX 是设计路径。
+能力显示为 SKIP。默认图形测试要求连接 HDMI 并识别可用的 PowerVR Vulkan 设备。串口或 SSH 环境可运行 `jh7110-test-graphics --headless`，略过显示器和图形会话检查。软件 GLX/EGL 会发出警告，不能作为硬件加速通过的证据。
 
 ## 目录和文档
 

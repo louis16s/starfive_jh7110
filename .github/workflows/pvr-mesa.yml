@@ -1,0 +1,31 @@
+name: Build optional JH7110 PowerVR Mesa
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  mesa:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install cross build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bison build-essential curl debian-archive-keyring flex g++-riscv64-linux-gnu \
+            libc6-dev-riscv64-cross libwayland-bin libwayland-dev meson mmdebstrap \
+            ninja-build patch pkg-config python3-mako python3-packaging python3-ply \
+            python3-yaml rsync wayland-protocols xz-utils
+      - name: Verify pins and build private Mesa
+        run: |
+          OFFLINE=1 make verify-sources
+          make pvr-mesa
+          cd build/pvr-mesa
+          sha256sum -c ./*.deb.sha256
+      - uses: actions/upload-artifact@v6
+        with:
+          name: jh7110-pvr-mesa-riscv64
+          path: build/pvr-mesa/*.deb*
+          if-no-files-found: error
+          compression-level: 0

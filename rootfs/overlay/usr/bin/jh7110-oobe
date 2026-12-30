@@ -17,6 +17,7 @@ more privilege than that, because the backend holds the privilege.
 """
 import argparse
 import os
+from pathlib import Path
 import sys
 import threading
 import traceback
@@ -47,58 +48,90 @@ Gdk = None
 GLib = None
 Pango = None
 
-# The pages, in the order the user walks through them.  The names are also the
-# CSS classes of the step chips at the top.
+# Page names and their navigation labels.
 STEPS = [
     ("welcome", "欢迎"),
     ("network", "网络"),
     ("hostname", "设备名称"),
-    ("user", "用户"),
+    ("user", "账户"),
     ("region", "地区"),
     ("ssh", "SSH"),
     ("updates", "更新"),
     ("hardware", "硬件"),
     ("confirm", "确认"),
-    ("finish", "完成"),
+    ("finish", "应用设置"),
 ]
 STEP_INDEX = {name: index for index, (name, _label) in enumerate(STEPS)}
 
+ART = Path(LIB_DIR).resolve().parents[1] / "share/backgrounds/jh7110"
 CSS = """
-window, .oobe-root { background-color: #f6f9fa; }
 * { font-family: "Noto Sans CJK SC", "Noto Sans", "DejaVu Sans", sans-serif; }
+window, .oobe-root { background-color: #f1f5f7; color: #153042; }
+window.oobe-stage { background-image: linear-gradient(145deg, #0c2037, #184e5c 68%, #227267); }
+.oobe-root { box-shadow: 0 10px 36px rgba(3,17,30,0.28); }
+.oobe-header {
+    background-image: linear-gradient(115deg, #102940, #124756);
+    padding: 13px 30px;
+}
+.oobe-mark {
+    background-image: url("ART_URI/mark.svg");
+    background-size: contain;
+    background-repeat: no-repeat;
+    background-position: center;
+    min-width: 34px; min-height: 34px;
+}
+.oobe-title { font-size: 13pt; font-weight: bold; color: #ffffff; }
+.oobe-subtitle { font-size: 10pt; color: #c1d7df; }
+.oobe-count { font-size: 10pt; font-weight: bold; color: #dcf8f6; }
+.oobe-progress trough { min-height: 4px; border: none; border-radius: 0; background: #c9dadf; }
+.oobe-progress progress { min-height: 4px; border: none; border-radius: 0; background: #29c6b2; }
+.oobe-footer { background: #ffffff; border-top: 1px solid #dbe4e9; padding: 12px 30px; }
+.oobe-h1 { font-size: 18pt; font-weight: bold; color: #102940; }
+.oobe-h2 { font-size: 11pt; font-weight: bold; color: #15374a; }
+.oobe-text { color: #234259; font-size: 11pt; }
+.oobe-hint { color: #51697a; font-size: 10pt; }
+.oobe-error { color: #ad3429; font-size: 10pt; }
+.oobe-good { color: #00695e; font-size: 10pt; }
+.oobe-badge { padding: 3px 9px; border-radius: 9px; font-size: 9pt; background: #ecf2f5; color: #405669; }
+.oobe-badge.ok { background: #dcf5ec; color: #096958; }
+.oobe-badge.warn { background: #fff0d1; color: #835418; }
+.oobe-badge.bad { background: #fbe1e0; color: #a82b21; }
+.oobe-card, .oobe-form-card {
+    background: #ffffff; border: 1px solid #d7e2e8; border-radius: 14px;
+    padding: 20px 24px; box-shadow: 0 2px 3px rgba(20,48,64,0.04);
+}
+.oobe-hero {
+    background-color: #123248;
+    background-image: url("ART_URI/horizon.svg");
+    background-size: cover;
+    background-position: center;
+    border-radius: 16px;
+    padding: 30px 32px;
+    min-height: 104px;
+}
+.oobe-hero .oobe-h1 { color: #ffffff; font-size: 20pt; }
+.oobe-hero .oobe-text { color: #dcf7f5; }
+.oobe-field { font-size: 10pt; font-weight: bold; color: #294859; }
+button { border-radius: 8px; padding: 6px 18px; min-height: 25px; }
+button.suggested-action { background: #08796f; color: white; border: 1px solid #08796f; text-shadow: none; box-shadow: none; }
+button.suggested-action:hover { background: #05665d; }
+button.suggested-action:disabled { background: #729c9d; color: #fcffff; border-color: #729c9d; }
+button:disabled { color: #8da1ab; }
+button.oobe-reveal { background: #edf7f6; border-color: #c0e1df; font-size: 10pt; color: #076f68; box-shadow: none; text-shadow: none; padding: 6px 12px; }
+button.oobe-reveal:hover { background: #d8eeed; }
+entry { min-height: 28px; padding: 6px 12px; border: 1px solid #bcced6; border-radius: 8px; color: #102940; background: #fcfdfe; box-shadow: none; }
+entry:focus { border-color: #08796f; box-shadow: 0 0 0 2px rgba(8,121,111,0.14); background: white; }
+""".replace("ART_URI", ART.as_uri())
 
-.oobe-header { background-color: #ffffff; border-bottom: 1px solid #dfe7ea; padding: 16px 28px 12px 28px; }
-.oobe-title { font-size: 16pt; font-weight: bold; color: #17323a; }
-.oobe-subtitle { color: #64757d; }
-.oobe-footer { background-color: #ffffff; border-top: 1px solid #dfe7ea; padding: 12px 28px; }
-
-.oobe-chip { padding: 3px 10px; border-radius: 9px; font-size: 9pt; color: #7b8b93; background-color: #eef2f4; }
-.oobe-chip.done { background-color: #d8ecea; color: #0d6b68; }
-.oobe-chip.active { background-color: #128a86; color: #ffffff; }
-
-.oobe-h1 { font-size: 18pt; font-weight: bold; color: #17323a; }
-.oobe-h2 { font-size: 11pt; font-weight: bold; color: #17323a; }
-.oobe-text { color: #33454c; }
-.oobe-hint { color: #64757d; font-size: 10pt; }
-.oobe-error { color: #b3261e; }
-.oobe-good { color: #0d6b68; }
-.oobe-badge { padding: 2px 8px; border-radius: 8px; font-size: 9pt; background-color: #eef2f4; color: #4a5c64; }
-.oobe-badge.ok { background-color: #d8ecea; color: #0d6b68; }
-.oobe-badge.warn { background-color: #fdf0d5; color: #8a5b00; }
-.oobe-badge.bad { background-color: #fbe1e0; color: #b3261e; }
-.oobe-card { background-color: #ffffff; border: 1px solid #e3eaed; border-radius: 8px; padding: 16px; }
-.oobe-form-card { background-color: #ffffff; border: 1px solid #dce8e9; border-radius: 12px; padding: 20px; }
-.oobe-section-title { font-size: 12pt; font-weight: bold; color: #17323a; }
-.oobe-password-checks { background-color: #f3f7f7; border-radius: 8px; padding: 10px 12px; }
-.oobe-password-check { font-size: 10pt; }
-entry:focus { border-color: #128a86; }
-
-button { padding: 7px 16px; }
-button.suggested-action { background-image: none; background-color: #128a86; color: #ffffff; border: none; text-shadow: none; }
-button.suggested-action:hover { background-color: #0f7a76; }
-button.suggested-action:disabled { background-color: #9dc6c4; color: #f0f6f6; }
-button:disabled { color: #9aa8ae; }
-entry { padding: 6px 8px; }
+COMPACT_CSS = """
+.oobe-header { padding: 6px 18px; }
+.oobe-footer { padding: 7px 18px; }
+.oobe-h1 { font-size: 15pt; }
+.oobe-hero { min-height: 86px; padding: 18px 22px; }
+.oobe-hero .oobe-h1 { font-size: 17pt; }
+.oobe-card, .oobe-form-card { padding: 12px 16px; }
+entry { padding: 3px 9px; }
+button, button.oobe-reveal { padding: 3px 12px; min-height: 24px; }
 """
 
 
@@ -136,6 +169,7 @@ def load_gtk():
         import gi
 
         gi.require_version("Gtk", "3.0")
+        gi.require_version("Gdk", "3.0")
         from gi.repository import Gdk, GLib, Gtk, Pango
     except (ImportError, ValueError) as error:
         return str(error)
@@ -212,6 +246,8 @@ class Wizard:
         self.session = None
         self.board = {}
         self.busy = False
+        self.scanning = False
+        self.checking_hardware = False
         self.current = STEPS[0][0]
         self.pulse_timer = None
         self.finish_started = False
@@ -225,26 +261,35 @@ class Wizard:
         self.fit_to_screen()
 
         provider = Gtk.CssProvider()
-        provider.load_from_data(CSS.encode("utf-8"))
+        provider.load_from_data((CSS + (COMPACT_CSS if self.compact else "")).encode("utf-8"))
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION
         )
 
-        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        root = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0,
+                       halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER,
+                       width_request=self.panel_width, height_request=self.panel_height)
         root.get_style_context().add_class("oobe-root")
         self.window.add(root)
         root.pack_start(self.build_header(), False, False, 0)
+        self.step_progress = Gtk.ProgressBar()
+        self.step_progress.get_style_context().add_class("oobe-progress")
+        root.pack_start(self.step_progress, False, False, 0)
 
         self.stack = Gtk.Stack()
-        self.stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
-        self.stack.set_transition_duration(180)
         root.pack_start(self.stack, True, True, 0)
         root.pack_start(self.build_footer(), False, False, 0)
 
         for name, _label in STEPS:
-            page = self.scrollable(getattr(self, "page_" + name)())
+            page = self.scrollable(getattr(self, "page_" + name)(),
+                                   center=name not in ("network", "hardware"))
             self.stack.add_named(page, name)
 
+        # show_all() also reveals controls hidden by set_visible(False).
+        for conditional in (self.welcome_detail, self.welcome_error, self.retry_button,
+                            self.network_empty, self.user_error, self.hostname_error,
+                            self.back_button):
+            conditional.set_no_show_all(True)
         self.show_step("welcome")
         self.connect_backend()
 
@@ -259,32 +304,31 @@ class Wizard:
         screen = Gdk.Screen.get_default()
         if screen is not None:
             width, height = screen.get_width(), screen.get_height()
-        self.window.set_default_size(
-            min(1000, max(720, width - 80)), min(660, max(480, height - 100))
-        )
-        self.window.set_size_request(640, 420)
+        self.compact = height < 560 or width < 875
+        # LightDM starts this session without a window manager. Fill its
+        # display and keep the form within easy reach on large monitors.
+        self.panel_width = min(width, 1024)
+        self.panel_height = min(height, 650)
+        self.window.set_decorated(False)
+        self.window.get_style_context().add_class("oobe-stage")
+        self.window.set_default_size(width, height)
 
     def build_header(self):
-        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
         header.get_style_context().add_class("oobe-header")
-
-        titles = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        title = Gtk.Label(label="JH7110 首次启动设置", xalign=0)
+        mark = Gtk.Label(label="")
+        mark.get_style_context().add_class("oobe-mark")
+        header.pack_start(mark, False, False, 0)
+        title = Gtk.Label(label="JH7110", xalign=0)
         title.get_style_context().add_class("oobe-title")
-        titles.pack_start(title, False, False, 0)
-        self.subtitle = Gtk.Label(label="正在准备…", xalign=0)
+        header.pack_start(title, False, False, 0)
+        self.subtitle = Gtk.Label(label="首次启动设置", xalign=0)
+        self.subtitle.set_ellipsize(Pango.EllipsizeMode.END)
         self.subtitle.get_style_context().add_class("oobe-subtitle")
-        titles.pack_start(self.subtitle, False, False, 0)
-        header.pack_start(titles, False, False, 0)
-
-        chips = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        self.chip_labels = {}
-        for name, label in STEPS:
-            chip = Gtk.Label(label=label)
-            chip.get_style_context().add_class("oobe-chip")
-            self.chip_labels[name] = chip
-            chips.pack_start(chip, False, False, 0)
-        header.pack_start(chips, False, False, 0)
+        header.pack_start(self.subtitle, True, True, 0)
+        self.step_counter = Gtk.Label(label="", xalign=1)
+        self.step_counter.get_style_context().add_class("oobe-count")
+        header.pack_start(self.step_counter, False, False, 0)
         return header
 
     def build_footer(self):
@@ -308,17 +352,17 @@ class Wizard:
         self.window.set_default(self.next_button)
         return footer
 
-    def scrollable(self, content):
+    def scrollable(self, content, center=False):
         scroller = Gtk.ScrolledWindow()
         scroller.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         margin = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-        margin.set_border_width(24)
-        margin.pack_start(content, True, True, 0)
+        margin.set_border_width(14 if self.compact else 22)
+        margin.pack_start(content, True, not center, 0)
         scroller.add(margin)
         return scroller
 
     def page_box(self, title, subtitle=""):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=7 if self.compact else 12)
         heading = Gtk.Label(label=title, xalign=0)
         heading.get_style_context().add_class("oobe-h1")
         heading.set_line_wrap(True)
@@ -333,7 +377,7 @@ class Wizard:
     def labelled(self, label, widget, hint=""):
         row = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         text = Gtk.Label(label=label, xalign=0)
-        text.get_style_context().add_class("oobe-text")
+        text.get_style_context().add_class("oobe-field")
         row.pack_start(text, False, False, 0)
         row.pack_start(widget, False, False, 0)
         if hint:
@@ -362,6 +406,23 @@ class Wizard:
         label.set_line_wrap(True)
         return label
 
+    @staticmethod
+    def detail_label(text, style):
+        label = Gtk.Label(label=text, xalign=0, hexpand=True)
+        label.get_style_context().add_class(style)
+        label.set_ellipsize(Pango.EllipsizeMode.END)
+        # The pointer often rests over this column while using the keyboard.
+        # Offer the full text only when the current layout cuts it short.
+        def tooltip(widget, _x, _y, _keyboard, tip):
+            if not widget.get_layout().is_ellipsized():
+                return False
+            tip.set_text(widget.get_text())
+            return True
+
+        label.set_has_tooltip(True)
+        label.connect("query-tooltip", tooltip)
+        return label
+
     def badge(self, text, style=""):
         label = Gtk.Label(label=text)
         label.get_style_context().add_class("oobe-badge")
@@ -371,16 +432,21 @@ class Wizard:
 
     # ------------------------------------------------------------- navigation
     def show_step(self, name):
+        if self.current == "user" and self.password_visible:
+            self.toggle_password_visibility(None)
         self.current = name
         self.stack.set_visible_child_name(name)
-        for step, _label in STEPS:
-            context = self.chip_labels[step].get_style_context()
-            context.remove_class("active")
-            context.remove_class("done")
-            if step == name:
-                context.add_class("active")
-            elif STEP_INDEX[step] < STEP_INDEX[name]:
-                context.add_class("done")
+        index = STEP_INDEX[name]
+        self.step_counter.set_text("%s    %02d / %02d" % (STEPS[index][1], index + 1, len(STEPS)))
+        self.step_progress.set_fraction((index + 1) / len(STEPS))
+        self.back_button.set_visible(name not in ("welcome", "finish"))
+        self.next_button.set_label("开始" if name == "welcome" else "下一步")
+        if name == "user":
+            self.username_entry.grab_focus()
+        elif name == "hostname":
+            self.hostname_entry.grab_focus()
+        elif name != "finish":
+            self.next_button.grab_focus()
         handler = getattr(self, "shown_" + name, None)
         if handler is not None:
             handler()
@@ -390,13 +456,13 @@ class Wizard:
         self.show_step(STEPS[index][0])
 
     def on_back(self, _button):
-        if self.busy:
+        if self.busy or self.current == "welcome" or self.finish_done:
             return
         self.set_status("")
         self.goto(-1)
 
     def on_next(self, _button):
-        if self.busy:
+        if self.busy or not self.next_button.get_sensitive():
             return
         if self.current == "finish":
             if self.finish_done:
@@ -425,8 +491,8 @@ class Wizard:
     def set_busy(self, busy, message=""):
         self.busy = busy
         self.next_button.set_sensitive(not busy)
-        if message:
-            self.set_status(message)
+        self.back_button.set_sensitive(not busy)
+        self.set_status(message)
 
     def error_dialog(self, title, message):
         dialog = Gtk.MessageDialog(
@@ -459,30 +525,22 @@ class Wizard:
 
     # ----------------------------------------------------------- page: welcome
     def page_welcome(self):
-        box = self.page_box(
-            "欢迎使用 JH7110 桌面",
-            "接下来会创建你的用户账户，并完成设备名称、区域和网络的基本设置。",
-        )
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        hero.get_style_context().add_class("oobe-hero")
+        hero.pack_start(self.text_label("欢迎使用 JH7110 桌面", "oobe-h1"), False, False, 0)
+        hero.pack_start(self.text_label("创建登录账户，设置这台设备。"), False, False, 0)
+        box.pack_start(hero, False, False, 0)
         info = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         info.get_style_context().add_class("oobe-card")
-        self.welcome_state = self.text_label("正在连接设置服务…", "oobe-hint")
+        self.welcome_state = self.text_label("正在连接设置服务…", "oobe-h2")
         info.pack_start(self.welcome_state, False, False, 0)
         self.welcome_detail = self.text_label("", "oobe-hint")
         self.welcome_detail.set_visible(False)
         info.pack_start(self.welcome_detail, False, False, 0)
+        info.pack_start(self.text_label("插入网线即可自动联网，也可以离线完成设置。", "oobe-hint"),
+                        False, False, 0)
         box.pack_start(info, False, False, 0)
-
-        steps = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        for text in (
-            "1. 网络：插上网线即可自动配置；也可连接 Wi-Fi，或稍后设置",
-            "2. 设备名称：默认值来自主板，可以修改",
-            "3. 用户账户：创建一个属于你的管理员账户（root 保持锁定）",
-            "4. 区域设置：语言、时区、键盘布局",
-            "5. SSH：默认开启，root 登录始终被拒绝",
-            "6. 硬件检测：结果只保存在本机，用于排查问题",
-        ):
-            steps.pack_start(self.text_label(text), False, False, 0)
-        box.pack_start(steps, False, False, 0)
 
         self.welcome_error = self.text_label("", "oobe-error")
         self.welcome_error.set_visible(False)
@@ -527,14 +585,13 @@ class Wizard:
         board, state = result
         self.board = board
         self.session = oobe.SetupSession(self.backend, board)
-        self.subtitle.set_text(
-            "%s · %s" % (board.get("board_name") or "JH7110", board.get("board_id") or "未知主板")
-        )
-        self.welcome_state.set_text("设置服务已就绪：%s" % (board.get("board_name") or "JH7110"))
-        self.welcome_detail.set_text(
-            "默认设备名称 %s，默认账户 %s。"
-            % (board.get("default_hostname") or "-", board.get("default_user") or "-")
-        )
+        self.subtitle.set_text(board.get("board_name") or "首次启动设置")
+        self.welcome_state.set_text("%s  ·  %s" % (
+            oobe.locale_label(self.session.locale),
+            "北京时间  ·  拼音输入法" if self.session.timezone == "Asia/Shanghai"
+            and self.session.locale.startswith("zh_CN") else self.session.timezone))
+        self.welcome_detail.set_text("设备名称 %s，登录账户 %s。稍后可以修改。"
+                                     % (self.session.hostname, self.session.username))
         self.welcome_detail.set_visible(True)
         if state.get("finalized"):
             self.welcome_error.set_text(
@@ -561,11 +618,10 @@ class Wizard:
         self.populate_locales()
         self.hostname_entry.set_text(self.session.hostname)
         self.username_entry.set_text(self.session.username)
-        self.display_entry.set_text(self.session.username)
+        self.display_entry.set_text(self.session.display_name)
         self.select_locale(self.session.locale)
         self.select_timezone(self.session.timezone)
         self.select_keymap(self.session.keymap)
-        self.refresh_network()
         self.start_hardware_check()
 
     # ----------------------------------------------------------- page: network
@@ -595,9 +651,9 @@ class Wizard:
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.network_status = self.text_label("正在检查网络…", "oobe-hint")
         controls.pack_start(self.network_status, True, True, 0)
-        refresh = Gtk.Button(label="刷新状态")
-        refresh.connect("clicked", lambda _button: self.refresh_network())
-        controls.pack_start(refresh, False, False, 0)
+        self.refresh_button = Gtk.Button(label="刷新状态")
+        self.refresh_button.connect("clicked", lambda _button: self.refresh_network())
+        controls.pack_start(self.refresh_button, False, False, 0)
         box.pack_start(controls, False, False, 0)
 
         self.network_list = Gtk.ListBox()
@@ -621,6 +677,10 @@ class Wizard:
         self.refresh_network()
 
     def refresh_network(self):
+        if self.scanning or self.busy:
+            return
+        self.scanning = True
+        self.refresh_button.set_sensitive(False)
         self.network_status.set_text("正在检查网络…")
         for child in self.network_list.get_children():
             self.network_list.remove(child)
@@ -628,15 +688,21 @@ class Wizard:
 
         def work():
             devices, wired = oobe.network_devices()
-            return devices, wired, oobe.wifi_networks() if devices else []
+            networks = oobe.wifi_networks() if devices else []
+            return devices, wired, networks, oobe.local_ipv4()
 
         self.in_background(work, self.network_ready)
 
     def network_ready(self, result, error):
+        self.scanning = False
+        self.refresh_button.set_sensitive(True)
+        self.network_hint.set_text("选择无线网络即可连接，也可以稍后在桌面设置。")
         if error:
             self.network_status.set_text("无法读取网络状态：%s" % error)
             return
-        devices, wired, networks = result
+        devices, wired, networks, addresses = result
+        if self.session is not None:
+            self.session.network_configured = False
         if wired:
             self.network_status.set_text("有线网络已连接")
             self.mark_online()
@@ -646,6 +712,11 @@ class Wizard:
             self.mark_online()
         else:
             self.network_status.set_text("当前没有连接到网络（可以跳过）")
+
+        if addresses:
+            status = self.network_status.get_text() if wired or any(n["connected"] for n in networks) else "已连接"
+            self.network_status.set_text(status + "  ·  " + "  ·  ".join(addresses))
+            self.mark_online()
 
         if not devices:
             self.network_hint.set_text(
@@ -688,7 +759,7 @@ class Wizard:
 
     def on_network_activated(self, _list, row):
         network = getattr(row, "network", None)
-        if self.busy or network is None:
+        if self.busy or network is None or network["connected"]:
             return
         password = ""
         if network["security"]:
@@ -753,8 +824,7 @@ class Wizard:
             self.labelled(
                 "名称",
                 self.hostname_entry,
-                "只能使用字母、数字和连字符。/etc/hosts 会一起更新，"
-                "sudo 不会再提示无法解析主机名。",
+                "可使用英文字母、数字和连字符。",
             ),
             False,
             False,
@@ -779,105 +849,52 @@ class Wizard:
 
     # --------------------------------------------------------------- page: user
     def page_user(self):
-        box = self.page_box(
-            "创建你的账户", "设置一个登录账户。它拥有管理员权限，root 账户会继续保持锁定。"
-        )
-
+        box = self.page_box("创建你的账户", "这个账户可以登录桌面和管理设备。")
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
         card.get_style_context().add_class("oobe-form-card")
-        title = Gtk.Label(label="账户信息", xalign=0)
-        title.get_style_context().add_class("oobe-section-title")
-        card.pack_start(title, False, False, 0)
-        card.pack_start(
-            self.text_label("密码只用于创建本机账户，不会写进设置文件或日志。", "oobe-hint"),
-            False,
-            False,
-            0,
-        )
-
-        self.username_entry = self.entry("jh7110")
-        self.username_entry.connect("changed", self.on_user_typed)
-        card.pack_start(
-            self.labelled(
-                "用户名", self.username_entry, "小写字母、数字、下划线和连字符，用于登录和终端。"
-            ),
-            False,
-            False,
-            0,
-        )
-
-        self.password_entry = self.secret_entry("至少 8 个字符")
-        self.password_entry.connect("changed", self.on_user_typed)
+        columns = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=28, homogeneous=True)
+        identity = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        credentials = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+        self.username_entry = self.entry("例如  jh7110")
+        self.display_entry = self.entry("留空则使用用户名")
+        self.password_entry = self.secret_entry("输入密码")
         self.confirm_entry = self.secret_entry("再次输入密码")
-
-        password_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        for field in (self.username_entry, self.display_entry, self.password_entry, self.confirm_entry):
+            field.connect("changed", self.on_user_typed)
+        for field, following in ((self.username_entry, self.display_entry),
+                                 (self.display_entry, self.password_entry),
+                                 (self.password_entry, self.confirm_entry)):
+            field.set_activates_default(False)
+            field.connect("activate", lambda _field, target=following: target.grab_focus())
+        identity.pack_start(self.labelled("用户名", self.username_entry), False, False, 0)
+        identity.pack_start(self.labelled("显示名称（可选）", self.display_entry), False, False, 0)
+        identity.pack_start(self.text_label("用户名可使用小写字母、数字、下划线和连字符。",
+                                            "oobe-hint"), False, False, 0)
+        password_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         password_row.pack_start(self.password_entry, True, True, 0)
         self.password_visible = False
         self.password_toggle = Gtk.Button(label="显示密码")
-        self.password_toggle.set_tooltip_text("切换密码的显示状态")
+        self.password_toggle.get_style_context().add_class("oobe-reveal")
+        self.password_toggle.set_tooltip_text("同时显示或隐藏两次输入的密码")
         self.password_toggle.connect("clicked", self.toggle_password_visibility)
         password_row.pack_start(self.password_toggle, False, False, 0)
-        card.pack_start(
-            self.labelled("密码", password_row, "至少 8 个字符；建议使用容易记住的长短语。"),
-            False,
-            False,
-            0,
-        )
+        credentials.pack_start(self.labelled("登录密码", password_row), False, False, 0)
+        credentials.pack_start(self.labelled("确认密码", self.confirm_entry), False, False, 0)
 
-        self.confirm_entry.connect("changed", self.on_user_typed)
-        card.pack_start(
-            self.labelled("确认密码", self.confirm_entry), False, False, 0
-        )
-
-        checks = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
-        checks.get_style_context().add_class("oobe-password-checks")
-        self.password_length_hint = self.text_label(
-            "○  密码至少 8 个字符", "oobe-hint"
-        )
-        self.password_length_hint.get_style_context().add_class("oobe-password-check")
-        self.confirmation_hint = self.text_label(
-            "○  两次输入的密码一致", "oobe-hint"
-        )
-        self.confirmation_hint.get_style_context().add_class("oobe-password-check")
+        checks = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=14)
+        self.password_length_hint = self.text_label("", "oobe-hint")
+        self.confirmation_hint = self.text_label("", "oobe-hint")
         checks.pack_start(self.password_length_hint, False, False, 0)
         checks.pack_start(self.confirmation_hint, False, False, 0)
-        card.pack_start(checks, False, False, 0)
-
+        credentials.pack_start(checks, False, False, 0)
+        self.update_password_feedback()
+        columns.pack_start(identity, True, True, 0)
+        columns.pack_start(credentials, True, True, 0)
+        card.pack_start(columns, False, False, 0)
         self.user_error = self.text_label("", "oobe-error")
         self.user_error.set_visible(False)
         card.pack_start(self.user_error, False, False, 0)
         box.pack_start(card, False, False, 0)
-
-        # Folded by default: the display name and the root model are things most
-        # people never need to look at, and both are explained when they do.
-        advanced = Gtk.Expander(label="高级选项")
-        advanced.set_expanded(False)
-        advanced_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
-        advanced_box.set_border_width(10)
-        self.display_entry = self.entry("显示名称（可选）")
-        self.display_entry.connect("changed", self.on_user_typed)
-        advanced_box.pack_start(
-            self.labelled(
-                "显示名称",
-                self.display_entry,
-                "显示在登录界面和用户菜单里；留空则与用户名相同。",
-            ),
-            False,
-            False,
-            0,
-        )
-        advanced_box.pack_start(
-            self.text_label(
-                "root 账户在镜像中是锁定状态，向导不会为它设置密码，也不会开启 root 登录。"
-                "需要管理员权限时，请在这个账户下使用 sudo。",
-                "oobe-hint",
-            ),
-            False,
-            False,
-            0,
-        )
-        advanced.add(advanced_box)
-        box.pack_start(advanced, False, False, 0)
         return box
 
     def toggle_password_visibility(self, _button):
@@ -900,20 +917,20 @@ class Wizard:
         minimum = oobe.MIN_PASSWORD_LENGTH
 
         if not password:
-            length_text, length_style = "○  密码至少 %d 个字符" % minimum, "oobe-hint"
+            length_text, length_style = "○  至少 %d 个字符" % minimum, "oobe-hint"
         elif len(password) < minimum:
-            length_text = "○  还需至少 %d 个字符" % (minimum - len(password))
+            length_text = "○  还需 %d 个字符" % (minimum - len(password))
             length_style = "oobe-error"
         else:
-            length_text, length_style = "✓  密码长度符合要求", "oobe-good"
+            length_text, length_style = "✓  长度符合要求", "oobe-good"
         self.set_feedback(self.password_length_hint, length_text, length_style)
 
         if not confirmation:
-            match_text, match_style = "○  再输入一次以确认", "oobe-hint"
+            match_text, match_style = "○  再次输入确认", "oobe-hint"
         elif password == confirmation:
-            match_text, match_style = "✓  两次输入的密码一致", "oobe-good"
+            match_text, match_style = "✓  两次输入一致", "oobe-good"
         else:
-            match_text, match_style = "○  两次输入还不一致", "oobe-error"
+            match_text, match_style = "○  两次输入不一致", "oobe-error"
         self.set_feedback(self.confirmation_hint, match_text, match_style)
 
     def on_user_typed(self, _entry):
@@ -934,23 +951,19 @@ class Wizard:
         confirmation = self.confirm_entry.get_text()
         username_issue = oobe.username_problem(username)
         display_issue = oobe.display_name_problem(display_name)
-        password_issue = None
-        if not password and complain:
-            password_issue = oobe.password_problem(password, confirmation)
-        elif password and len(password) < oobe.MIN_PASSWORD_LENGTH:
-            password_issue = oobe.password_problem(password, confirmation)
-        elif confirmation and password != confirmation:
-            password_issue = oobe.password_problem(password, confirmation)
-        elif complain and password and not confirmation:
+        password_issue = oobe.password_problem(password, confirmation)
+        if password and not confirmation and not oobe.password_problem(password, password):
             password_issue = "请再次输入密码进行确认"
+        # Length and match already have live indicators. Show the full
+        # explanation only on submit or for errors without an indicator.
         problem = username_issue or display_issue or password_issue
         self.user_error.set_text(problem or "")
-        has_typed_invalid_value = bool(
-            username_issue or display_issue or password or confirmation
-        )
-        self.user_error.set_visible(
-            bool(problem) and (complain or has_typed_invalid_value)
-        )
+        self.user_error.set_visible(bool(problem) and bool(complain or username_issue or display_issue))
+        if problem and complain:
+            target = (self.username_entry if username_issue else self.display_entry if display_issue
+                      else self.password_entry if oobe.password_problem(password, password)
+                      else self.confirm_entry)
+            target.grab_focus()
         return not problem
 
     def leave_user(self):
@@ -1051,43 +1064,36 @@ class Wizard:
 
     # ------------------------------------------------------------ page: updates
     def page_updates(self):
-        box = self.page_box(
-            "系统更新", "镜像里的系统已经可以正常使用，向导不会在设置过程中安装更新。"
-        )
-        box.pack_start(self.text_label("进入桌面之后，可以随时在终端里运行："), False, False, 0)
-        command = self.text_label("sudo apt update && sudo apt full-upgrade", "oobe-hint")
+        box = self.page_box("系统更新", "首次设置支持离线完成。进入桌面后，连接网络再更新软件。")
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        card.get_style_context().add_class("oobe-card")
+        card.pack_start(self.text_label("在终端运行", "oobe-h2"), False, False, 0)
+        command = self.text_label("sudo apt update && sudo apt full-upgrade")
         command.set_selectable(True)
-        box.pack_start(command, False, False, 0)
-        box.pack_start(
-            self.text_label(
-                "这样做是有意的：安装更新需要网络，也可能花很长时间，而首次设置的每一步"
-                "都应该是离线也能完成的。更新失败也不会影响已经做好的设置。",
-                "oobe-hint",
-            ),
-            False,
-            False,
-            0,
-        )
+        card.pack_start(command, False, False, 0)
+        card.pack_start(self.text_label("普通软件优先使用清华镜像，安全更新优先使用 Debian 官方源。",
+                                        "oobe-hint"), False, False, 0)
+        box.pack_start(card, False, False, 0)
         return box
 
     # ----------------------------------------------------------- page: hardware
     def page_hardware(self):
         box = self.page_box(
-            "硬件检测", "检测结果只保存在本机（/var/lib/jh7110/hardware.json），不会上传。"
+            "硬件检测", "检测结果仅保存在本机。"
         )
         controls = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=10)
         self.hardware_status = self.text_label("正在检测…", "oobe-hint")
         controls.pack_start(self.hardware_status, True, True, 0)
-        again = Gtk.Button(label="重新检测")
-        again.connect("clicked", lambda _button: self.start_hardware_check())
-        controls.pack_start(again, False, False, 0)
+        self.check_button = Gtk.Button(label="重新检测")
+        self.check_button.connect("clicked", lambda _button: self.start_hardware_check())
+        controls.pack_start(self.check_button, False, False, 0)
         box.pack_start(controls, False, False, 0)
 
         self.hardware_grid = Gtk.Grid(column_spacing=16, row_spacing=6)
         box.pack_start(self.hardware_grid, False, False, 0)
         box.pack_start(
             self.text_label(
-                "“可用”表示硬件和驱动都在，“未检测”多半只是没有接设备。检测不会阻塞设置。",
+                "未检测到的外设可以稍后连接。",
                 "oobe-hint",
             ),
             False,
@@ -1097,10 +1103,16 @@ class Wizard:
         return box
 
     def start_hardware_check(self):
+        if self.checking_hardware:
+            return
+        self.checking_hardware = True
+        self.check_button.set_sensitive(False)
         self.hardware_status.set_text("正在检测…")
         self.in_background(oobe.hardware_report, self.hardware_ready)
 
     def hardware_ready(self, report, error):
+        self.checking_hardware = False
+        self.check_button.set_sensitive(True)
         if error:
             log("the hardware check failed: %s" % error)
             self.hardware_status.set_text("检测失败：%s（不影响继续设置）" % error)
@@ -1111,9 +1123,7 @@ class Wizard:
             name = Gtk.Label(label=item["name"], xalign=0)
             name.get_style_context().add_class("oobe-text")
             self.hardware_grid.attach(name, 0, index, 1, 1)
-            detail = Gtk.Label(label=item["detail"], xalign=0)
-            detail.get_style_context().add_class("oobe-hint")
-            detail.set_ellipsize(Pango.EllipsizeMode.END)
+            detail = self.detail_label(item["detail"], "oobe-hint")
             self.hardware_grid.attach(detail, 1, index, 1, 1)
             style = ""
             if item["status"] in ("ok", "available"):
@@ -1132,14 +1142,9 @@ class Wizard:
         self.hardware_grid.show_all()
         self.session.hardware = report
         summary = report.get("summary", {})
-        self.hardware_status.set_text(
-            "检测完成：正常 %d、可用 %d、未检测 %d"
-            % (
-                summary.get("ok", 0),
-                summary.get("available", 0),
-                summary.get("not-detected", 0),
-            )
-        )
+        counts = ["%s %d" % (label, summary[key]) for key, label in oobe.STATUS_LABELS.items()
+                  if summary.get(key)]
+        self.hardware_status.set_text("  ".join(counts) or "检测完成")
 
     # ------------------------------------------------------------ page: confirm
     def page_confirm(self):
@@ -1149,16 +1154,6 @@ class Wizard:
         self.confirm_grid = Gtk.Grid(column_spacing=16, row_spacing=6)
         card.pack_start(self.confirm_grid, False, False, 0)
         box.pack_start(card, False, False, 0)
-        box.pack_start(
-            self.text_label(
-                "密码不会出现在这里，也不会写入任何文件：它在创建账户时直接交给系统，"
-                "之后系统只保存密码的哈希。",
-                "oobe-hint",
-            ),
-            False,
-            False,
-            0,
-        )
         return box
 
     def shown_confirm(self):
@@ -1179,28 +1174,31 @@ class Wizard:
             name = Gtk.Label(label=label, xalign=0)
             name.get_style_context().add_class("oobe-hint")
             self.confirm_grid.attach(name, 0, index, 1, 1)
-            detail = Gtk.Label(label=value, xalign=0)
-            detail.get_style_context().add_class("oobe-text")
+            detail = self.detail_label(value, "oobe-text")
             self.confirm_grid.attach(detail, 1, index, 1, 1)
         self.confirm_grid.show_all()
         self.next_button.set_label("开始设置")
 
     # ------------------------------------------------------------- page: finish
     def page_finish(self):
-        box = self.page_box("正在完成设置…", "请不要断电。")
-        self.finish_label = self.text_label("正在应用设置…")
-        box.pack_start(self.finish_label, False, False, 0)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        hero = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        hero.get_style_context().add_class("oobe-hero")
+        self.finish_label = self.text_label("", "oobe-h1")
+        self.finish_detail = self.text_label("")
+        hero.pack_start(self.finish_label, False, False, 0)
+        hero.pack_start(self.finish_detail, False, False, 0)
+        box.pack_start(hero, False, False, 0)
         self.progress = Gtk.ProgressBar()
+        self.progress.get_style_context().add_class("oobe-progress")
         self.progress.set_pulse_step(0.05)
         box.pack_start(self.progress, False, False, 0)
-        self.finish_detail = self.text_label("", "oobe-hint")
-        box.pack_start(self.finish_detail, False, False, 0)
         return box
 
     def shown_finish(self):
         self.finish_started = False
         self.finish_done = False
-        self.next_button.set_label("完成")
+        self.next_button.set_label("应用中…")
         self.next_button.set_sensitive(False)
         # The page is shown before the work starts, so the progress bar is on
         # screen by the time the first step runs.
@@ -1213,22 +1211,26 @@ class Wizard:
         again after a failure repairs what is there rather than building a
         second one.
         """
-        if self.finish_started:
+        if self.finish_started or self.current != "finish":
             return False
         self.finish_started = True
         self.finish_done = False
         self.finish_label.set_text("正在应用设置…")
-        self.finish_detail.set_text("")
+        self.finish_detail.set_text("请保持设备通电。")
         self.progress.set_fraction(0.0)
         self.back_button.set_visible(False)
         password = self.password_entry.get_text()
-        self.set_busy(True, "正在应用设置…")
+        self.set_busy(True)
+        self.next_button.set_label("应用中…")
         self.progress.pulse()
         self.pulse_timer = GLib.timeout_add(120, self.pulse)
         session = self.session
 
         def work():
-            return session.apply_all(password)
+            outcome = session.apply_all(password)
+            # A cable may have been plugged in after the network page.
+            addresses = oobe.local_ipv4() if outcome[0] and session.ssh_enabled else []
+            return outcome, addresses
 
         self.in_background(work, self.finalize_done)
         return False
@@ -1247,14 +1249,13 @@ class Wizard:
             self.pulse_timer = None
         if error:
             log("the setup stopped: %s" % error)
-            self.finish_problem("设置没有完成", "%s\n点击“重试”可以继续。" % error, error)
+            self.finish_problem("设置没有完成", str(error))
             return
-        success, failed_step, message = result
+        (success, failed_step, message), addresses = result
         if not success:
             log("the setup stopped at: %s" % failed_step)
             self.finish_problem(
                 "“%s”这一步没有完成" % failed_step,
-                "%s\n已经应用的设置不会丢失，点击“重试”可以继续。" % message,
                 message,
             )
             return
@@ -1266,20 +1267,21 @@ class Wizard:
         self.confirm_entry.set_text("")
         oobe.clear_attempts()
         self.finish_label.set_text("设置完成")
-        self.finish_detail.set_text(
-            "现在可以用账户 %s 和刚刚设置的密码登录桌面了。" % self.session.username
-        )
-        self.set_status("设置完成", "oobe-good")
-        self.next_button.set_label("完成")
+        detail = "现在可以用账户 %s 和刚刚设置的密码登录桌面了。" % self.session.username
+        if addresses:
+            detail += "\n同一局域网内可使用  ssh %s@%s" % (self.session.username, addresses[0])
+        self.finish_detail.set_text(detail)
+        self.next_button.set_label("前往登录")
         self.next_button.set_sensitive(True)
         self.next_button.grab_focus()
         log("the setup finished for user %s" % self.session.username)
 
-    def finish_problem(self, title, detail, message):
+    def finish_problem(self, title, message):
         self.finish_done = False
         self.finish_label.set_text(title)
-        self.finish_detail.set_text(detail)
-        self.set_status("设置失败：%s" % message, "oobe-error")
+        self.finish_detail.set_text("已应用的设置会保留，可以返回修改或重试。")
+        self.progress.set_fraction(0.0)
+        self.set_status(message, "oobe-error")
         self.next_button.set_label("重试")
         self.next_button.set_sensitive(True)
         self.back_button.set_visible(True)

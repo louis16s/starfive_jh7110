@@ -24,7 +24,7 @@ sources:
     url: https://github.com/starfive-tech/buildroot.git
     ref: JH7110_VisionFive2_devel
     commit: 70e7c10de57195237ee4ae95f3c87637a39429b0
-    role: reference-only
+    role: pvr-mesa-patchset
     license: GPL-2.0-or-later
 
   starfive_linux_6_12:
@@ -153,6 +153,13 @@ sources:
     commit: badd9563b2ac3117ea2a99348bbe46298d6992ec
     role: planned-phase-8
     license: LGPL-2.1-or-later
+
+# Matches package/mesa3d/mesa3d.hash at the locked Buildroot revision.
+pvr_mesa:
+  version: 22.1.3
+  url: https://archive.mesa3d.org/older-versions/22.x/mesa-22.1.3.tar.xz
+  sha256: b98f32ba7aa2a1ff5725fb36eb999c693079f0ca16f70aa2f103e2b6c3f093e3
+  patch_count: 63
 
 debian:
   suite: trixie

@@ -15,10 +15,17 @@ board=$1
 source "$REPO_ROOT/board/$board/profile.conf"
 # shellcheck source=lib/build-timestamps.sh
 source "$REPO_ROOT/scripts/lib/build-timestamps.sh"
+# shellcheck source=../rootfs/overlay/etc/jh7110/mirrors.conf
+source "$REPO_ROOT/rootfs/overlay/etc/jh7110/mirrors.conf"
 command -v sha256sum >/dev/null 2>&1 || die "missing sha256sum"
 
 readonly output_dir="$REPO_ROOT/$OUTPUT_ROOT/$board"
 readonly manifest="$output_dir/build-manifest.txt"
+case "${IMAGE_FORMAT:-xz}" in
+    xz)  image_suffix=img.xz; preset=${XZ_PRESET:-6} ;;
+    raw) image_suffix=img; preset=none ;;
+    *) die "IMAGE_FORMAT must be xz or raw" ;;
+esac
 mkdir -p "$output_dir"
 mkdir -p "$output_dir/packages"
 
@@ -46,13 +53,13 @@ sha256_file() {
 # `find` on an absent directory used to terminate the script mid-write and
 # leave a truncated manifest behind.
 emit_artifacts() {
-    local directory=$1
+    local directory=$1 digest
     [[ -d "$directory" ]] || return 0
     shift
     find "$directory" -maxdepth 1 -type f \( "$@" \) -print0 |
         sort -z | while IFS= read -r -d '' artifact; do
-            printf '%s  %s\n' \
-                "$(sha256_file "$artifact")" "${artifact#"$REPO_ROOT/"}"
+            digest=$(sha256_file "$artifact")
+            printf '%s  %s\n' "$digest" "${artifact#"$REPO_ROOT/"}"
         done
 }
 
@@ -62,9 +69,12 @@ source_lock_sha256=$(sha256_file "$REPO_ROOT/$SOURCE_LOCK")
 repository_commit=$(git -C "$REPO_ROOT" rev-parse HEAD 2>/dev/null || true)
 [[ -n "$repository_commit" ]] \
     || die "cannot determine repository commit; is $REPO_ROOT a git checkout?"
-# Derived through the build scripts' own rule instead of a copy of it: the
-# manifest has to name the epoch the payloads were actually stamped with, and
-# that is what makes this build repeatable from `repository_commit` alone.
+# Identify local tracked edits even when the Git HEAD has not moved.
+repository_patch=none
+if ! git -C "$REPO_ROOT" diff --quiet HEAD --; then
+    repository_patch=$(git -C "$REPO_ROOT" diff --no-ext-diff --no-textconv \
+        --full-index --binary --no-renames HEAD -- | sha256sum | cut -d ' ' -f 1)
+fi
 pin_build_timestamps
 build_host=$(uname -a)
 build_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -97,10 +107,10 @@ chmod 0644 "$manifest_tmp"
     printf 'debian_version=%s\n' "$DEBIAN_VERSION"
     printf 'debian_snapshot=%s\n' "$DEBIAN_SNAPSHOT"
     printf 'debian_security_snapshot=%s\n' "$DEBIAN_SECURITY_SNAPSHOT"
-    printf 'debian_runtime_mainland_mirror=%s\n' "$DEBIAN_MAINLAND_MIRROR"
-    printf 'debian_runtime_official_mirror=%s\n' "$DEBIAN_OFFICIAL_MIRROR"
-    printf 'debian_runtime_security_mainland_mirror=%s\n' "$DEBIAN_SECURITY_MAINLAND_MIRROR"
-    printf 'debian_runtime_security_official_mirror=%s\n' "$DEBIAN_SECURITY_OFFICIAL_MIRROR"
+    printf 'debian_runtime_mainland_mirror=%s\n' "$JH7110_MIRROR_DEBIAN_CN"
+    printf 'debian_runtime_official_mirror=%s\n' "$JH7110_MIRROR_DEBIAN_OFFICIAL"
+    printf 'debian_runtime_security_mainland_mirror=%s\n' "$JH7110_MIRROR_SECURITY_CN"
+    printf 'debian_runtime_security_official_mirror=%s\n' "$JH7110_MIRROR_SECURITY_OFFICIAL"
     printf 'timezone=%s\n' "$TIMEZONE"
     printf 'timezone_utc_offset=UTC%s:%s\n' "${timezone_offset:0:3}" "${timezone_offset:3:2}"
     printf 'locale_default=%s\n' "$DEFAULT_LOCALE"
@@ -121,15 +131,17 @@ chmod 0644 "$manifest_tmp"
     fi
     printf 'source_lock_sha256=%s\n' "$source_lock_sha256"
     printf 'repository_commit=%s\n' "$repository_commit"
-    # Every timestamp U-Boot and the kernel embed comes from this value, so a
-    # rebuild that reproduces the digest is a one-line check rather than an
-    # archaeology exercise.
+    printf 'repository_patch_sha256=%s\n' "$repository_patch"
+    # The board support package may predate a desktop-only change.
+    printf 'bsp_source_date_epoch=%s\n' "${BSP_SOURCE_DATE_EPOCH:-$SOURCE_DATE_EPOCH}"
+    printf 'image_format=%s\n' "${IMAGE_FORMAT:-xz}"
+    printf 'xz_preset=%s\n' "$preset"
     printf 'source_date_epoch=%s\n' "$SOURCE_DATE_EPOCH"
     printf 'build_host=%s\n' "$build_host"
     printf 'build_utc=%s\n' "$build_utc"
     printf '\nartifacts:\n'
     emit_artifacts "$output_dir/image" \
-        -name '*.img.xz' -o -name '*.img.xz.sha256' -o -name '*.deb'
+        -name "*.$image_suffix" -o -name "*.$image_suffix.sha256" -o -name '*.deb'
     emit_artifacts "$output_dir/packages" -name '*.deb'
     emit_artifacts "$output_dir/u-boot" \
         -name 'u-boot.bin' -o -name 'u-boot.itb' -o -name 'u-boot.img' \
@@ -141,8 +153,8 @@ chmod 0644 "$manifest_tmp"
         "$output_dir/opensbi/platform/generic/firmware/fw_dynamic.bin" \
         "$output_dir/release/$KERNEL_DTB"; do
         if [[ -f "$artifact" ]]; then
-            printf '%s  %s\n' \
-                "$(sha256_file "$artifact")" "${artifact#"$REPO_ROOT/"}"
+            digest=$(sha256_file "$artifact")
+            printf '%s  %s\n' "$digest" "${artifact#"$REPO_ROOT/"}"
         fi
     done
 } > "$manifest_tmp"

@@ -1,0 +1,23 @@
+--- pvr_platform_drv.c
++++ pvr_platform_drv.c
+@@ -293,3 +293,17 @@
+-static int __init pvr_init(void)
+-{
+-	int err;
++static int __init pvr_init(void)
++{
++	int err;
++	struct device_node *gpu;
++
++	/* The JH7110 DDK accesses the platform L2 cache from
++	 * PVRSRVDriverInit(), even before a matching device is probed.
++	 * A system without this hardware must not enter that path.
++	 */
++	if (!of_machine_is_compatible("starfive,jh7110"))
++		return -ENODEV;
++	gpu = of_find_matching_node(NULL, pvr_of_ids);
++	if (!of_device_is_available(gpu)) {
++		of_node_put(gpu);
++		return -ENODEV;
++	}
++	of_node_put(gpu);

@@ -77,3 +77,21 @@ disable apt-daily-upgrade.timer
 # release, so the ordering here is the one the board actually experiences:
 # disabled by the image, enabled by the command the administrator typed.
 disable jh7110-ha.service
+
+# Podman works without a daemon. Keep its API, scheduled updates and DHCP
+# helpers opt-in on a new desktop with no containers.
+disable podman.service
+disable podman.socket
+disable podman-auto-update.service
+disable podman-auto-update.timer
+disable podman-clean-transient.service
+disable podman-restart.service
+disable netavark-dhcp-proxy.service
+disable netavark-dhcp-proxy.socket
+disable cni-dhcp.service
+disable cni-dhcp.socket
+# Keep the SSH service enabled. A second socket listener competes for port 22.
+disable ssh.socket
+# NVMe over Fabrics is independent of onboard NVMe storage.
+disable nvmf-autoconnect.service
+disable nvmefc-boot-connections.service

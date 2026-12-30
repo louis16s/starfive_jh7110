@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 SHIPPED = (
     "rootfs/overlay/usr/bin/jh7110-oobe",
+    "rootfs/overlay/usr/bin/jh7110-welcome",
     "rootfs/overlay/usr/lib/jh7110/oobe.py",
     "rootfs/overlay/usr/libexec/jh7110-oobe-backend",
 )

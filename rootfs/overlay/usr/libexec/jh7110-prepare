@@ -47,25 +47,28 @@ source "${JH7110_LIB:-/usr/lib/jh7110}/common.sh"
 
 install -d -m 0755 "$STATE_DIR"
 
-# The board's name.  /etc/hostname on its own is not the name: sudo, hostname
-# -f and every other caller resolves it through /etc/hosts, so a board whose
-# two files disagree prints "unable to resolve host" on every later command.
-# A name that does not resolve *yet* is reported rather than fatal - the
-# desktop is still usable, and the setup the user goes through writes it again.
-jh7110_set_system_hostname "$(jh7110_default_hostname)" && hostname_status=0 || hostname_status=$?
-case $hostname_status in
-    0) ;;
-    3) jh7110_log "the hostname does not resolve yet; first-run setup writes it again" ;;
-    *) die "could not set the system hostname (status $hostname_status)" ;;
-esac
+# A retry after setup must preserve the choices already made in the wizard.
+if [[ ! -e "$STATE_DIR/oobe.done" ]]; then
+    # The board's name.  /etc/hostname on its own is not the name: sudo, hostname
+    # -f and every other caller resolves it through /etc/hosts, so a board whose
+    # two files disagree prints "unable to resolve host" on every later command.
+    # A name that does not resolve *yet* is reported rather than fatal - the
+    # desktop is still usable, and the setup the user goes through writes it again.
+    jh7110_set_system_hostname "$(jh7110_default_hostname)" && hostname_status=0 || hostname_status=$?
+    case $hostname_status in
+        0) ;;
+        3) jh7110_log "the hostname does not resolve yet; first-run setup writes it again" ;;
+        *) die "could not set the system hostname (status $hostname_status)" ;;
+    esac
 
-# The clock.  The timezone file and the symlink are both written because the
-# tools and the kernel read different ones.
-timezone_name=${TIMEZONE:-}
-[[ -n "$timezone_name" && -f "$ROOT/usr/share/zoneinfo/$timezone_name" ]] \
-    || die "invalid timezone: ${TIMEZONE:-unset}"
-ln -sfn "/usr/share/zoneinfo/$timezone_name" "$ETC_DIR/localtime"
-printf '%s\n' "$timezone_name" > "$ETC_DIR/timezone"
+    # The clock.  The timezone file and the symlink are both written because the
+    # tools and the kernel read different ones.
+    timezone_name=${TIMEZONE:-}
+    [[ -n "$timezone_name" && -f "$ROOT/usr/share/zoneinfo/$timezone_name" ]] \
+        || die "invalid timezone: ${TIMEZONE:-unset}"
+    ln -sfn "/usr/share/zoneinfo/$timezone_name" "$ETC_DIR/localtime"
+    printf '%s\n' "$timezone_name" > "$ETC_DIR/timezone"
+fi
 
 # The identities that must belong to this board and to no other: the machine id
 # and the SSH host keys are created here because the image ships without them.
@@ -114,14 +117,20 @@ if [[ ! -s "$ETC_DIR/nvme/hostid" ]] && command -v uuidgen >/dev/null 2>&1; then
     uuidgen > "$ETC_DIR/nvme/hostid" || rm -f "$ETC_DIR/nvme/hostid"
 fi
 
-# The image is built with the supported locales already generated; a board
-# whose locale archive was lost still boots in a usable encoding if they are
-# generated again here, which costs a few seconds once.
+# Trixie locale-gen reads /etc/locale.gen, which is populated at image build
+# time. Avoid compiling the same locales again on a slow SD card.
 read -r -a supported_locales <<< "${SUPPORTED_LOCALES:-${DEFAULT_LOCALE:-en_US.UTF-8}}"
-if command -v locale-gen >/dev/null 2>&1 && (( ${#supported_locales[@]} > 0 )); then
-    locale-gen "${supported_locales[@]}"
+if command -v locale-gen >/dev/null 2>&1; then
+    generated=$(LC_ALL=C locale -a 2>/dev/null | tr -d '-' | tr '[:upper:]' '[:lower:]' || true)
+    for name in "${supported_locales[@]}"; do
+        normalized=$(printf '%s' "$name" | tr -d '-' | tr '[:upper:]' '[:lower:]')
+        if ! grep -Fxq "$normalized" <<< "$generated"; then
+            locale-gen
+            break
+        fi
+    done
 fi
-if command -v update-locale >/dev/null 2>&1; then
+if [[ ! -e "$STATE_DIR/oobe.done" ]] && command -v update-locale >/dev/null 2>&1; then
     update-locale LANG="${DEFAULT_LOCALE:-zh_CN.UTF-8}" \
         LANGUAGE="${DEFAULT_LANGUAGE:-zh_CN:zh:en_US:en}" \
         LC_MESSAGES="${DEFAULT_LOCALE:-zh_CN.UTF-8}"

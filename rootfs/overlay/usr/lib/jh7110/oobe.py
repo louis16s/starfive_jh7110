@@ -1,16 +1,10 @@
-"""The parts of the first-run wizard that are not the window.
+"""Data and validation for the first-run wizard.
 
-The wizard is a GTK program, and GTK is the one thing in this project that
-cannot be tested on the build host: it needs a display, and a test that needs a
-display is a test that runs on the board or not at all.  Everything that can be
-decided without drawing anything therefore lives here - the backend client, the
-validation the pages use while the user types, the NetworkManager calls, the
-hardware report and the order the settings are applied in.
-
-usr/bin/jh7110-oobe is the window: it draws these values and calls these
-methods, and holds no rules of its own.  tests/test-oobe-wizard.py drives this
-module against a fake backend and a sandbox of files.
+The desktop and the host tests share network discovery, hardware checks,
+validation and the sequence of backend operations. The view stays in the
+jh7110-oobe executable and is also exercised under Xvfb.
 """
+import ipaddress
 import inspect
 import json
 import os
@@ -170,6 +164,8 @@ def password_problem(password, confirmation):
     # being encoded in more bytes, and the board counts characters too.
     if len(password) < MIN_PASSWORD_LENGTH:
         return "密码至少需要 %d 个字符" % MIN_PASSWORD_LENGTH
+    if any(ch in password for ch in ("\r", "\n", "\0")):
+        return "密码不能包含换行符或空字符"
     if password != confirmation:
         return "两次输入的密码不一致"
     return None
@@ -269,6 +265,40 @@ def network_devices():
     return wireless, wired
 
 
+def local_ipv4():
+    """Read active LAN addresses without contacting a remote host."""
+    status, out, _err = run_command(
+        ["nmcli", "--terse", "--escape", "no", "--fields",
+         "GENERAL.DEVICE,GENERAL.TYPE,GENERAL.STATE,IP4.ADDRESS", "device", "show"],
+        timeout=3,
+    )
+    if status:
+        return []
+    addresses = []
+    kind = state = ""
+    for line in out.splitlines():
+        name, _, value = line.partition(":")
+        value = value.strip()
+        if name == "GENERAL.DEVICE":
+            kind = state = ""
+        elif name == "GENERAL.TYPE":
+            kind = value
+        elif name == "GENERAL.STATE":
+            state = value.partition(" ")[0]
+        elif (name.startswith("IP4.ADDRESS[") and kind in ("ethernet", "wifi")
+              and state == "100"):
+            try:
+                address = ipaddress.IPv4Interface(value).ip
+            except ValueError:
+                continue
+            if (address.is_loopback or address.is_link_local or address.is_multicast
+                    or address.is_unspecified or address.is_reserved):
+                continue
+            if str(address) not in addresses:
+                addresses.append(str(address))
+    return addresses
+
+
 def wifi_networks():
     """The visible networks, strongest first, with the connected one marked."""
     status, out, _err = run_command(
@@ -287,32 +317,31 @@ def wifi_networks():
     )
     if status != 0:
         return []
-    networks = []
-    seen = set()
+    by_ssid = {}
     for line in out.splitlines():
         fields = split_escaped(line)
         if len(fields) < 4:
             continue
         in_use, ssid, signal, security = fields[0], fields[1], fields[2], fields[3]
-        if not ssid or ssid in seen:
-            # A network with several access points is one network to the user;
-            # the first line is its strongest radio.
+        if not ssid:
             continue
-        seen.add(ssid)
         try:
             strength = int(signal)
         except ValueError:
             strength = 0
-        networks.append(
-            {
-                "ssid": ssid,
-                "signal": strength,
-                "security": security if security not in ("", "--") else "",
-                "connected": in_use.strip() == "*",
-            }
-        )
-    networks.sort(key=lambda network: network["signal"], reverse=True)
-    return networks
+        connected = in_use.strip() == "*"
+        # nmcli need not list the active access point first. Prefer its
+        # security mode and connection status, then the strongest radio.
+        old = by_ssid.get(ssid)
+        if old and (old["connected"], old["signal"]) >= (connected, strength):
+            continue
+        by_ssid[ssid] = {
+            "ssid": ssid,
+            "signal": strength,
+            "security": security if security not in ("", "--") else "",
+            "connected": connected,
+        }
+    return sorted(by_ssid.values(), key=lambda network: network["signal"], reverse=True)
 
 
 def wifi_connect_command(ssid, secured):
@@ -531,6 +560,7 @@ def check_display(sysfs="/sys"):
     drm = os.path.join(sysfs, "class/drm")
     if not os.path.isdir(drm):
         return check("显示接口", "没有 DRM 设备", STATUS_NOT_DETECTED)
+    active = []
     connected = []
     connectors = []
     try:
@@ -547,14 +577,18 @@ def check_display(sysfs="/sys"):
             continue
         connectors.append(entry)
         if status == "connected":
-            # The mode the display is actually running at, when the kernel
-            # knows it: a connected-but-unconfigured output is the black
-            # screen people write bug reports about.
+            # The first advertised mode can differ from the current CRTC mode.
             modes = read_text(os.path.join(drm, entry, "modes")).splitlines()
-            summary = "%s (%s)" % (entry, modes[0]) if modes else entry
-            connected.append(summary)
-    if connected:
-        return check("显示接口", "、".join(connected), STATUS_OK)
+            enabled = read_text(os.path.join(drm, entry, "enabled"))
+            if enabled == "enabled" and modes:
+                active.append("%s（支持 %s）" % (entry, modes[0]))
+            elif enabled == "disabled":
+                connected.append("%s 已连接，未启用" % entry)
+            else:
+                connected.append("%s 已连接，输出状态待确认" % entry)
+    if active or connected:
+        return check("显示接口", "、".join(active + connected),
+                     STATUS_OK if active else STATUS_NOT_VERIFIED)
     if connectors:
         return check("显示接口", "接口存在，但没有接显示器", STATUS_NOT_DETECTED)
     return check("显示接口", "没有找到显示接口", STATUS_NOT_VERIFIED)
@@ -568,32 +602,53 @@ def check_gpu(sysfs="/sys", icd_dir="/etc/vulkan/icd.d", vendor_library="/usr/li
     say is that the driver and the ICD are installed - and it says exactly
     that, rather than turning an installed file into a passed test.
     """
+    drm = os.path.join(sysfs, "class/drm")
     driver = ""
-    for card in ("card0", "card1"):
-        link = os.path.join(sysfs, "class/drm", card, "device/driver")
-        if os.path.islink(link):
-            driver = os.path.basename(os.readlink(link))
-            break
-    icd = ""
     try:
-        for name in sorted(os.listdir(icd_dir)):
-            if name.endswith(".json"):
-                icd = os.path.join(icd_dir, name)
-                break
+        nodes = sorted(os.listdir(drm))
     except OSError:
-        icd = ""
-    if not driver and not icd:
-        return check("GPU", "没有找到 GPU 驱动或 Vulkan ICD", STATUS_NOT_DETECTED)
-    parts = []
-    if driver:
-        parts.append("内核驱动 %s" % driver)
-    if icd and os.path.exists(vendor_library):
+        nodes = []
+    for node in nodes:
+        if not re.fullmatch(r"card[0-9]+|renderD[0-9]+", node):
+            continue
+        try:
+            name = os.path.basename(os.readlink(os.path.join(drm, node, "device/driver")))
+        except OSError:
+            continue
+        if name in ("pvrsrvkm", "pvr", "powervr"):
+            driver = name
+            break
+
+    try:
+        manifests = sorted(os.listdir(icd_dir))
+    except OSError:
+        manifests = []
+    icd = False
+    for name in manifests:
+        if not name.endswith(".json"):
+            continue
+        try:
+            with open(os.path.join(icd_dir, name), encoding="utf-8") as stream:
+                library = json.load(stream)["ICD"]["library_path"]
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        if library in (os.path.basename(vendor_library), vendor_library):
+            icd = True
+            break
+    try:
+        installed = os.path.isfile(vendor_library) and os.path.getsize(vendor_library) > 0
+    except OSError:
+        installed = False
+    if not (driver or icd or installed):
+        return check("GPU", "没有找到 PowerVR 驱动或 Vulkan ICD", STATUS_NOT_DETECTED)
+    parts = ["内核驱动 %s" % driver if driver else "未检测到 PowerVR 设备"]
+    if icd and installed:
         parts.append("Vulkan ICD 已安装")
-    elif os.path.exists(vendor_library):
-        parts.append("厂商库已安装，没有 ICD")
+    elif installed:
+        parts.append("没有找到匹配的 Vulkan ICD")
     else:
-        parts.append("没有找到厂商库")
-    status = STATUS_AVAILABLE if driver else STATUS_NOT_VERIFIED
+        parts.append("厂商库缺失或为空")
+    status = STATUS_AVAILABLE if driver and icd and installed else STATUS_NOT_VERIFIED
     return check("GPU", "，".join(parts), status)
 
 
@@ -605,9 +660,9 @@ def check_storage(sysfs="/sys"):
     except OSError:
         return check("存储", "没有读到块设备", STATUS_NOT_VERIFIED)
     for entry in entries:
-        if entry.startswith(("mmcblk", "nvme", "sd")):
+        if re.fullmatch(r"mmcblk\d+|nvme\d+n\d+|[sv]d[a-z]+", entry):
             sectors = read_text(os.path.join(block, entry, "size"))
-            if sectors.isdigit():
+            if sectors.isdigit() and int(sectors) > 0:
                 devices.append("%s %.1f GiB" % (entry, int(sectors) * 512 / 1024.0**3))
     if devices:
         return check("存储", "，".join(devices), STATUS_AVAILABLE)
@@ -646,13 +701,10 @@ def check_usb(sysfs="/sys"):
 
 def check_audio(procfs="/proc"):
     cards = read_text(os.path.join(procfs, "asound/cards"))
-    if cards:
-        names = [
-            line.split(":", 1)[1].strip()
-            for line in cards.splitlines()
-            if ":" in line
-        ]
-        return check("音频", "，".join(names) or cards, STATUS_AVAILABLE)
+    # ALSA also exposes this file when the only line is "--- no soundcards ---".
+    names = re.findall(r"^\s*\d+\s+\[[^\]\n]+\]\s*:\s*(.+)$", cards, re.MULTILINE)
+    if names:
+        return check("音频", "，".join(names), STATUS_AVAILABLE)
     return check("音频", "没有找到声卡", STATUS_NOT_DETECTED)
 
 
@@ -841,16 +893,18 @@ def attempts_files(home, greeter_home=None):
 
 
 def reset_paths(state_dir=STATE_DIR, home=None, greeter_home=None):
-    if home is None:
-        # Read when this runs rather than when the module is imported: a
-        # caller run through sudo has a different home from the one that
-        # imported it, and that is the whole reason this is not a constant.
-        home = os.path.expanduser("~")
-    return [
+    paths = [
         os.path.join(state_dir, "oobe.done"),
         os.path.join(state_dir, "oobe-state.json"),
-        *attempts_files(home, greeter_home),
     ]
+    # A test or recovery run pointed at another state tree must not change
+    # the running machine's greeter or the invoking user's home.
+    if os.path.abspath(state_dir) != STATE_DIR:
+        if home is None and greeter_home is None:
+            return paths
+        home = home or greeter_home
+        greeter_home = greeter_home or home
+    return paths + attempts_files(home or os.path.expanduser("~"), greeter_home)
 
 
 def reset(state_dir=STATE_DIR, home=None, greeter_home=None):

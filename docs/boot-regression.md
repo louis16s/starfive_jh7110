@@ -14,9 +14,10 @@
 破坏了 Debian 的 `/lib -> usr/lib`。随后构建 initramfs 使用 QEMU `-L /usr`，
 绕过实际运行时 `/lib` 路径，让镜像构建仍能成功。
 
-修复为先解到独立临时目录，通过 `rsync --keep-dirlinks` 合并；
+内核包先解到独立的临时目录。模块直接复制到 `/usr/lib/modules`。
+这样在源和目标目录权限不同时，rsync 也无需修改 `/lib` 符号链接。
 合并前拒绝损坏的 merged-usr 根目录，合并后用 QEMU `-L /` 执行目标
-`/bin/true` 和 `/sbin/init --version`。组装 ext4 后再次检查三个兼容链接和 ELF 加载器。
+`/bin/true` 和 `/usr/lib/systemd/systemd --version`。组装 ext4 后再次检查三个兼容链接和 ELF 加载器。
 已用实际发布的 kernel deb 验证合并保留加载器，并测试重复合并、损坏根目录拒绝行为。
 实板是否还存在其他问题仍需要新镜像启动日志确认。
 

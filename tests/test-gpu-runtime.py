@@ -2,6 +2,7 @@
 """Execute maintainer scripts and graphics probes against isolated fixtures."""
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -13,6 +14,8 @@ class Runtime(unittest.TestCase):
     def test_gpu_packaging_removes_legacy_loader_and_launcher(self):
         script = (ROOT / 'scripts/build-gpu-package.sh').read_text()
         self.assertIn('libvulkan-1.so', script)
+        self.assertIn('libOpenCL.so*', script)
+        self.assertIn('ocl-icd-libopencl1', script)
         self.assertIn('rm -f "$stage_dir/etc/init.d/rc.pvr"', script)
 
     def test_rootfs_asserts_graphics_runtime(self):
@@ -25,7 +28,8 @@ class Runtime(unittest.TestCase):
                         'libGLESv2.so.2', 'libgbm.so.1', 'libvulkan.so.1',
                         'dri/swrast_dri.so', 'dri/kms_swrast_dri.so'):
             self.assertIn(library, script)
-        # Vulkan is the only hardware path and comes from the GPU package.
+        self.assertIn('libOpenCL.so.1', script)
+        self.assertIn('clIcdGetPlatformIDsKHR', script)
         self.assertIn('/etc/vulkan/icd.d/icdconf.json', script)
         self.assertIn('/usr/lib/libVK_IMG.so', script)
 
@@ -55,6 +59,40 @@ class Runtime(unittest.TestCase):
         return subprocess.run(['bash', '-c', text, source, *args],
                               env=self.env, text=True, capture_output=True)
 
+    def gpu(self, *args):
+        return self.run_script('rootfs/overlay/usr/bin/jh7110-gpu',
+                               [(prefix, str(self.root) + prefix)
+                                for prefix in ('/usr/lib/', '/etc/', '/opt/')], args)
+
+    def test_opencl_without_a_device_is_not_success(self):
+        self.write('etc/OpenCL/vendors/IMG.icd', 'libPVROCL.so')
+        self.write('usr/lib/libPVROCL.so', 'ELF')
+        self.command('timeout', 'shift; exec "$@"')
+        for sample in ('', 'Platform #0: PowerVR', 'Device #0: Portable CPU'):
+            self.command('clinfo', 'echo "' + sample + '"')
+            self.assertNotEqual(self.gpu('opencl').returncode, 0)
+        self.command('clinfo', 'echo " |-- Device #0: PowerVR BXE-4-32"')
+        result = self.gpu('opencl')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('BXE', result.stdout)
+        result = self.gpu('opencl', 'printenv', 'OCL_ICD_VENDORS')
+        self.assertEqual(result.stdout.strip(), str(self.root / 'etc/OpenCL/vendors/IMG.icd'))
+
+    def test_gpu_overrides_are_local_to_one_program(self):
+        self.write('etc/vulkan/icd.d/icdconf.json', '{}')
+        self.write('usr/lib/libVK_IMG.so', 'ELF')
+        result = self.gpu('vulkan', 'printenv', 'VK_DRIVER_FILES')
+        self.assertEqual(result.stdout.strip(), str(self.root / 'etc/vulkan/icd.d/icdconf.json'))
+        self.assertNotEqual(self.gpu('egl', 'true').returncode, 0)
+        for item in ('libEGL.so.1', 'libGLESv2.so.2', 'libglapi.so.0',
+                     'libgbm.so.1', 'dri/pvr_dri.so'):
+            self.write('opt/jh7110/pvr/lib/' + item, 'ELF')
+        self.env['LD_LIBRARY_PATH'] = '/custom'
+        result = self.gpu('egl', 'printenv', 'LD_LIBRARY_PATH')
+        self.assertEqual(result.stdout.strip(), str(self.root / 'opt/jh7110/pvr/lib') + ':/custom')
+        self.assertEqual(self.gpu('egl', 'false').returncode, 1)
+        self.assertEqual(self.gpu('egl', 'printf', '%s', 'a b').stdout, 'a b')
+
     def test_postinst_without_initrd(self):
         self.command('ldconfig', 'exit 0')
         self.command('update-initramfs', 'exit 77')
@@ -81,7 +119,7 @@ class Runtime(unittest.TestCase):
         self.assertIn('destination is required', result.stderr)
 
     def graphics(self, renderer='PowerVR Rogue', connected=True, firmware=True,
-                 vulkan_renderer=None, drop=(), failing=(), renderers=None):
+                 vulkan_renderer=None, drop=(), failing=(), renderers=None, args=()):
         (self.root / 'sys/module/pvrsrvkm').mkdir(parents=True)
         for name in ['rgx.fw.36.50.54.182', 'rgx.sh.36.50.54.182']:
             if firmware or name.startswith('rgx.fw'):
@@ -123,7 +161,11 @@ class Runtime(unittest.TestCase):
         text = re.sub(r'(?<![\w/])(/usr/lib/|/lib/)', lambda m: str(self.root) + m[0], text)
         for old, new in replacements:
             text = text.replace(old, new)
-        return subprocess.run(['bash', '-c', text], env=self.env, text=True, capture_output=True)
+        # Keep a developer's actual Vulkan tools out of these simulated probes.
+        for utility in ('uname', 'grep', 'ls', 'tail', 'cat', 'find'):
+            (self.bin / utility).symlink_to(shutil.which(utility))
+        return subprocess.run([shutil.which('bash'), '-c', text, 'graphics', *args],
+                              env=dict(self.env, PATH=str(self.bin)), text=True, capture_output=True)
 
     def test_hardware_fixture_reaches_summary(self):
         result = self.graphics()
@@ -200,6 +242,23 @@ class Runtime(unittest.TestCase):
         self.assertIn('WARN: 未设置 DISPLAY', result.stdout)
         self.assertIn('诊断失败计数: 0', result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_headless_skips_x11_and_hdmi_but_requires_a_gpu(self):
+        result = self.graphics(connected=False, args=('--headless',), failing=['glxinfo', 'eglinfo'])
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('SKIP HDMI', result.stdout)
+        self.assertIn('PASS Vulkan', result.stdout)
+        self.assertNotIn('PASS EGL', result.stdout)
+
+    def test_headless_rejects_a_software_device(self):
+        result = self.graphics(connected=False, args=('--headless',), vulkan_renderer='llvmpipe')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn('FAIL Vulkan', result.stdout)
+
+    def test_debian_eglinfo_profile_format(self):
+        result = self.graphics(renderers={'eglinfo': 'OpenGL ES profile renderer: llvmpipe (LLVM 19)'})
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('WARN EGL', result.stdout)
 
     def test_missing_vulkaninfo_reports_the_command(self):
         # probe() runs the Vulkan check through env; it must look past the

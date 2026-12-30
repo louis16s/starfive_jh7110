@@ -25,7 +25,7 @@ ARTIFACTS = {
     'release/jh7110-{dtb}.dtb': b'dtb',
     'build-manifest.txt': b'manifest',
 }
-BOARD_DTB = {'mars': 'milkv-mars', 'visionfive2': 'starfish-visionfive-2-v1.3b'}
+BOARD_DTB = {'mars': 'milkv-mars', 'visionfive2': 'starfive-visionfive-2-v1.3b'}
 STAGING_STEPS = ("Prefix release assets by board", "Determine release assets")
 
 
@@ -49,7 +49,7 @@ class ReleaseAssets(unittest.TestCase):
 
     def run_staging(self, job, root, env, output):
         """Run the staging steps and return the enumerated release assets."""
-        env = dict(env, GITHUB_OUTPUT=str(output))
+        env = dict(env, GITHUB_OUTPUT=str(output), PATH=os.environ["PATH"])
         for name in STAGING_STEPS:
             subprocess.run(["bash", "-Eeuo", "pipefail", "-c", self.step(job, name)["run"]],
                            cwd=root, env=env, check=True)
@@ -67,7 +67,7 @@ class ReleaseAssets(unittest.TestCase):
         """Run only the enumeration step, to observe its failure modes."""
         return subprocess.run(
             ["bash", "-Eeuo", "pipefail", "-c", self.step(job, "Determine release assets")["run"]],
-            cwd=root, env=dict(env, GITHUB_OUTPUT=str(output)),
+            cwd=root, env=dict(env, GITHUB_OUTPUT=str(output), PATH=os.environ["PATH"]),
             text=True, capture_output=True)
 
     def test_build_workflow_assets(self):
@@ -136,6 +136,19 @@ class ReleaseAssets(unittest.TestCase):
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("no release assets", result.stderr)
 
+    def test_both_board_releases_require_both_images_and_correct_digests(self):
+        for workflow, job in (("build.yml", "publish"), ("release.yml", "release")):
+            with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                self.stage(root, ["mars"])
+                check = lambda: self.run_determine_step(self.job(workflow, job), root,
+                                                        {"BOARD": "all"}, root / "assets.txt")
+                self.assertNotEqual(check().returncode, 0)
+                self.stage(root, ["visionfive2"])
+                image = next((root / "release/mars/image").glob("*.img.xz"))
+                image.write_bytes(b"truncated image")
+                self.assertNotEqual(check().returncode, 0)
+
     def test_checksum_sidecars_stay_paired(self):
         # The prefixing step renames the manifest, DTB and bootloader assets.
         # The image and its checksum must survive untouched: the sidecar is what
@@ -145,7 +158,7 @@ class ReleaseAssets(unittest.TestCase):
             with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 self.stage(root, boards)
-                assets = self.run_staging(self.job(workflow, job_name), root, {"BOARD": "all"},
+                assets = self.run_staging(self.job(workflow, job_name), root, {"BOARD": "mars" if len(boards) == 1 else "all"},
                                           root / "assets.txt")
                 checksums = [a for a in assets if a.endswith(".sha256")]
                 self.assertEqual(len(checksums), len(boards), workflow)

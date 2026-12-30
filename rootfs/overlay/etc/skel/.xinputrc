@@ -1,0 +1,2 @@
+# Fcitx reads the actual XKB layout and selects Pinyin for zh_CN on first use.
+run_im fcitx5

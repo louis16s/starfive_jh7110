@@ -43,7 +43,7 @@ readonly cache_dir="$REPO_ROOT/$SOURCE_ROOT/gpu"
 readonly archive="$cache_dir/img-gpu-powervr-bin-${pvr_version}.tar.gz"
 readonly output_dir="$REPO_ROOT/$OUTPUT_ROOT/$board/packages"
 readonly package_name=jh7110-pvr-rogue
-readonly package_version="${pvr_version}-3"
+readonly package_version="${pvr_version}-$PVR_PACKAGE_REVISION"
 readonly output_package="$output_dir/${package_name}_${package_version}_riscv64.deb"
 mkdir -p "$cache_dir" "$output_dir"
 work_dir=$(mktemp -d "$output_dir/.gpu-package.XXXXXX")
@@ -73,10 +73,10 @@ top_dir=$(find "$payload_dir" -mindepth 1 -maxdepth 1 -type d -print -quit)
 [[ -n "$top_dir" && -d "$top_dir/target" ]] \
     || die "PVR archive has no target directory"
 rsync -a "$top_dir/target/" "$stage_dir/"
-# Use Debian's Vulkan loader and GLVND entry points. The BSP's generic SONAME
+# Use Debian's Vulkan and OpenCL loaders and GLVND entry points. The BSP's generic SONAME
 # aliases can shadow them via ldconfig; retain only vendor-named GLES libraries.
 rm -f "$stage_dir"/usr/lib/libvulkan.so* \
-    "$stage_dir"/usr/lib/libvulkan-1.so \
+    "$stage_dir"/usr/lib/libvulkan-1.so "$stage_dir"/usr/lib/libOpenCL.so* \
     "$stage_dir"/usr/lib/libGLESv1_CM.so* "$stage_dir"/usr/lib/libGLESv2.so*
 # The vendor archive also ships an init.d launcher that targets the old
 # drm_starfive module. The systemd unit below loads the current pvrsrvkm
@@ -98,11 +98,24 @@ if [[ -d "$stage_dir/lib" ]]; then
     [[ ! -e "$stage_dir/lib" ]] || die "unmerged GPU payload remains"
 fi
 
-for firmware_pattern in 'rgx.fw.*' 'rgx.sh.*'; do
-    firmware=$(find "$stage_dir/usr/lib/firmware" -maxdepth 1 -type f \
-        -name "$firmware_pattern" -size +0c -print -quit)
-    [[ -n "$firmware" ]] || die "PVR archive is missing non-empty $firmware_pattern"
+for firmware in rgx.fw.36.50.54.182 rgx.sh.36.50.54.182; do
+    [[ -s "$stage_dir/usr/lib/firmware/$firmware" ]] || die "missing PVR firmware: $firmware"
 done
+python3 - "$stage_dir" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+root = Path(sys.argv[1])
+vk = json.loads((root / "etc/vulkan/icd.d/icdconf.json").read_text())["ICD"]
+cl = (root / "etc/OpenCL/vendors/IMG.icd").read_text().strip()
+if (vk["library_path"], vk["api_version"], cl) != ("libVK_IMG.so", "1.0.0", "libPVROCL.so"):
+    sys.exit("Unexpected Vulkan or OpenCL driver manifest in the StarFive DDK")
+for name in (vk["library_path"], cl, "libpvr_dri_support.so", "libGLESv2_PVR_MESA.so"):
+    library = root / "usr/lib" / name
+    if not library.is_file() or not library.stat().st_size:
+        sys.exit(f"Missing PVR library: {library}")
+PY
 
 # Nothing else stamps this package.  dpkg-deb takes the packaging time for its
 # ar members, and keeping SOURCE_DATE_EPOCH unset would leave the directories,
@@ -132,7 +145,7 @@ printf '%s\n' \
     'Priority: optional' \
     'Architecture: riscv64' \
     'Maintainer: jh7110-desktop maintainers' \
-    'Depends: libc6, libdrm2, libstdc++6, libgcc-s1, libvulkan1, initramfs-tools, kmod' \
+    'Depends: libc6, libdrm2, libstdc++6, libgcc-s1, libvulkan1, ocl-icd-libopencl1, initramfs-tools, kmod' \
     'Description: StarFive JH7110 IMG BXE-4-32 PowerVR runtime' \
     ' Licensed IMG GPU firmware and userspace runtime from the StarFive BSP.' \
     > "$stage_dir/DEBIAN/control"

@@ -26,7 +26,7 @@ source "$REPO_ROOT/board/$board/profile.conf"
 # function of when the build ran - a file the boot partition holds twice.
 pin_build_timestamps
 
-for command_name in dpkg-deb depmod chroot lsinitramfs sha256sum stat; do
+for command_name in dpkg-deb depmod chroot lsinitramfs sha256sum stat cmp; do
     command -v "$command_name" >/dev/null 2>&1 || die "missing command: $command_name"
 done
 
@@ -59,6 +59,11 @@ printf 'install-kernel: extracting %s\n' "${image_packages[0]}"
 kernel_payload=$(mktemp -d "$package_dir/.kernel-payload.XXXXXX")
 trap 'rm -rf "$kernel_payload"' EXIT
 dpkg-deb --extract "${image_packages[0]}" "$kernel_payload"
+# bindeb-pkg runs dtbs_install. Catch a packaging rebuild that has
+# replaced our selected display, audio or memory configuration.
+cmp "$kernel_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
+    "$kernel_payload/usr/lib/linux-image-$kernel_release/starfive/$KERNEL_DTB" \
+    || die "kernel package and boot DTB differ: $KERNEL_DTB"
 bash "$REPO_ROOT/scripts/merge-kernel-payload.sh" "$kernel_payload" "$rootfs_dir"
 if [[ ! -e "$compat_loader" ]]; then
     compat_target=$(realpath --relative-to="$rootfs_dir/lib" "$target_loader")
@@ -75,7 +80,9 @@ install -d -m 0755 "$rootfs_dir/boot"
 # target-root mapping temporarily while mkinitramfs launches target helpers
 # such as ldconfig. Without it, GitHub's Ubuntu runner reports that
 # /lib/ld-linux-riscv64-lp64d.so.1 cannot be opened from nested target execs.
-qemu_path=$(command -v qemu-riscv64-static) || die "missing qemu-riscv64-static"
+# shellcheck source=lib/qemu.sh
+source "$REPO_ROOT/scripts/lib/qemu.sh"
+qemu_path=$(riscv_emulator)
 qemu_target="$rootfs_dir/usr/bin/qemu-riscv64-static"
 qemu_binfmt_dir="$rootfs_dir/etc/qemu-binfmt"
 qemu_binfmt_link="$qemu_binfmt_dir/riscv64"
@@ -115,12 +122,21 @@ chroot "$rootfs_dir" /usr/bin/qemu-riscv64-static -L /usr /usr/bin/env -i \
 [[ -s "$rootfs_dir/boot/initrd.img-$kernel_release" ]] \
     || die "mkinitramfs did not create a usable initrd"
 initrd_files=$(lsinitramfs "$rootfs_dir/boot/initrd.img-$kernel_release")
+has_initrd_firmware() {
+    grep -Fxq -e "lib/firmware/$1" -e "usr/lib/firmware/$1" <<<"$initrd_files"
+}
 for firmware in rgx.fw.36.50.54.182 rgx.sh.36.50.54.182; do
-    if ! grep -Fxq "lib/firmware/$firmware" <<<"$initrd_files" &&
-        ! grep -Fxq "usr/lib/firmware/$firmware" <<<"$initrd_files"; then
-        die "initrd is missing required PVR firmware: $firmware"
-    fi
+    has_initrd_firmware "$firmware" || die "initrd is missing required PVR firmware: $firmware"
 done
+# cfg80211 is built in. The database and its matching upstream signature
+# must be available before the root filesystem is mounted. Historical
+# fixtures without wireless-regdb are still used to test merged-usr.
+if [[ -e "$rootfs_dir/usr/lib/firmware/regulatory.db-upstream" ]]; then
+    for name in regulatory.db regulatory.db.p7s; do
+        has_initrd_firmware "$name" || die "initrd lacks $name"
+        has_initrd_firmware "$name-upstream" || die "initrd lacks the upstream $name payload"
+    done
+fi
 # The initrd is the one file in the image that no script of ours writes, and
 # the boot partition carries it twice.  Its size and digest are printed so that
 # two build logs can be compared without the artifact around them: if they

@@ -1,13 +1,19 @@
 #!/usr/bin/env bash
 set -Eeuo pipefail
 
+# On Debian a regular user often lacks /usr/sbin in PATH even though all
+# privileged stages will run through sudo.
+export PATH="$PATH:/usr/sbin:/sbin"
 readonly REQUIRED_COMMANDS=(
-    bash git python3 curl make awk sed find sort rsync mmdebstrap qemu-riscv64-static
+    bash git python3 curl file make awk sed find sort rsync mmdebstrap arch-test tar zstd patch flock dpkg-query
     riscv64-linux-gnu-gcc dtc dpkg-deb depmod chroot sfdisk losetup truncate
-    mkfs.vfat mkfs.ext4 debugfs dumpe2fs e2fsck fsck.fat tune2fs mount umount
+    mkfs.vfat mkfs.ext4 debugfs dumpe2fs e2fsck fsck.fat tune2fs mount umount findmnt
     blkid realpath xz sha256sum sync fdtget fdtput lsinitramfs
 )
 missing=0
+# shellcheck source=lib/qemu.sh
+source "$(dirname -- "${BASH_SOURCE[0]}")/lib/qemu.sh"
+riscv_emulator >/dev/null || missing=1
 
 for command_name in "${REQUIRED_COMMANDS[@]}"; do
     if ! command -v "$command_name" >/dev/null 2>&1; then

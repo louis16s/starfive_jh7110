@@ -56,7 +56,13 @@ jobs:
           set -Eeuo pipefail
           files=()
           for board in visionfive2 mars; do
-            [[ -d "release/$board" ]] || continue
+            shopt -s nullglob
+            images=("release/$board/image/"*.img.xz)
+            if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" || ! -s "${images[0]}.sha256" ]]; then
+              echo "no release assets or incomplete image for $board" >&2
+              exit 1
+            fi
+            (cd "release/$board/image" && sha256sum -c "$(basename "${images[0]}").sha256")
             while IFS= read -r -d '' file; do
               files+=("$file")
             done < <(find "release/$board" -type f -print0 | sort -z)

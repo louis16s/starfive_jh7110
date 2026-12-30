@@ -145,6 +145,16 @@ class FitTimestampPatch(unittest.TestCase):
                          'the patch moved bytes outside the /timestamp value')
         self.assertEqual(struct.unpack_from('>I', after, value_offset)[0], epoch)
 
+    def test_partially_matching_timestamps_keep_the_external_payload(self):
+        blob, offsets = self.fit()
+        pos = offsets[('', 'timestamp')]
+        for epoch in (0x12345679, 0x12344444, 0x12444444):
+            with self.subTest(epoch=epoch):
+                result, target, before = self.run_patch(blob + b"external payload", epoch)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(target.read_bytes(),
+                                 before[:pos] + struct.pack(">I", epoch) + before[pos+4:])
+
     def test_nested_timestamp_is_left_alone(self):
         blob, offsets = self.fit()
         child = offsets[('images', 'timestamp')]
@@ -274,6 +284,27 @@ class BuildWiring(unittest.TestCase):
         text = (ROOT / 'scripts/build-gpu-package.sh').read_text()
         self.assertIn('find "$stage_dir/etc/init.d" -depth -type d -empty -delete', text)
 
+    def test_locale_file_order_and_pam_link(self):
+        text = (ROOT / 'scripts/build-rootfs.sh').read_text()
+        start = text.index('test /etc/default/locale -ef /etc/locale.conf')
+        end = text.index('test -s /etc/dpkg/dpkg.cfg.d/60-jh7110-languages', start)
+        checks = text[start:end].replace('/etc/', 'etc/')
+        values = ['LANG=zh_CN.UTF-8', 'LANGUAGE=zh_CN:zh:en_US:en', 'LC_MESSAGES=zh_CN.UTF-8']
+        env = dict(os.environ, DEFAULT_LOCALE='zh_CN.UTF-8', DEFAULT_LANGUAGE='zh_CN:zh:en_US:en')
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'etc/locale.conf'
+            legacy = Path(tmp) / 'etc/default/locale'
+            legacy.parent.mkdir(parents=True)
+            legacy.symlink_to('../locale.conf')
+            for order in (values, values[::-1], values[1:] + values[:1]):
+                target.write_text('\n'.join(order) + '\n')
+                subprocess.run(['bash', '-ec', checks], env=env, cwd=tmp, check=True)
+                self.assertEqual(legacy.read_text().splitlines(), sorted(values))
+                self.assertTrue(legacy.is_symlink())
+            target.write_text(values[0] + '\n')
+            result = subprocess.run(['bash', '-ec', checks], env=env, cwd=tmp)
+            self.assertNotEqual(result.returncode, 0)
+
     def test_rootfs_build_pins_its_timestamps(self):
         # The rootfs is where the image's files come from, and its chroot runs
         # tools that stamp the moment they ran; the epoch has to reach them, and
@@ -365,6 +396,28 @@ class BuildWiring(unittest.TestCase):
                         'e2fsck', 'fsck.fat', 'tune2fs'):
             with self.subTest(command=command):
                 self.assertRegex(host_check, rf'\b{re.escape(command)}\b')
+
+    def test_only_the_eswin_banner_uses_the_kernel_timestamp(self):
+        # Load the real Kbuild include before the driver's own assignment.
+        # Kbuild passes obj on the make command line for each subdirectory.
+        build = (ROOT / 'scripts/build-kernel.sh').read_text()
+        self.assertIn('MAKEFILES="$REPO_ROOT/scripts/lib/rogue-kbuild.mk"', build)
+        stub = 'DRIVER_BUILD_TIME = "wall clock"\nshow:\n\t@printf "%s" $(DRIVER_BUILD_TIME)\n'
+        stamp = '2026-09-13 07:40:09 UTC'
+        for obj, timestamp, expected in (
+                ('drivers/net/wireless/eswin', stamp, stamp),
+                ('drivers/net/wireless/eswin', '', 'wall clock'),
+                ('drivers/gpu/drm/img/img-rogue', stamp, 'wall clock'),
+                ('drivers/net/wireless/other', stamp, 'wall clock')):
+            with self.subTest(obj=obj, timestamp=timestamp):
+                env = dict(os.environ, KBUILD_BUILD_TIMESTAMP=timestamp,
+                           MAKEFILES="scripts/lib/rogue-kbuild.mk")
+                for key in ('MAKEFLAGS', 'MFLAGS', 'MAKEOVERRIDES', 'GNUMAKEFLAGS'):
+                    env.pop(key, None)
+                result = subprocess.run(['make', '-s', '-f', '-', 'obj=' + obj, 'show'],
+                                        input=stub, env=env, cwd=ROOT, capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
 
     def test_kernel_packaging_runs_under_the_pinned_date(self):
         # mkdebian's `date -R` is the one call that puts the packaging clock
@@ -750,7 +803,7 @@ class ImageNormalisation(unittest.TestCase):
                 self.assertIn(command, required)
 
     def test_the_boot_filesystem_is_made_from_pinned_values(self):
-        self.assertIn('mkfs.vfat --invariant -i "$esp_serial" -n "$BOOT_PARTITION_LABEL"',
+        self.assertIn('mkfs.vfat -F 32 --invariant -i "$esp_serial" -n "$BOOT_PARTITION_LABEL"',
                       self.text)
         self.assertIn('mkfs.ext4 -L "$ROOT_PARTITION_LABEL" -U "$rootfs_uuid"', self.text)
         self.assertIn('-E hash_seed="$hash_seed"', self.text)

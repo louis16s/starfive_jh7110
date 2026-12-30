@@ -6,7 +6,7 @@ Description=JH7110 machine preparation
 # is deliberately not a dependency of graphical.target - a board whose resize
 # or locale generation fails must still reach the desktop, where the user can
 # do something about it.
-After=local-fs.target systemd-logind.service
+After=local-fs.target systemd-logind.service sshd-keygen.service
 Before=display-manager.service
 ConditionPathExists=!/var/lib/jh7110/prepare.done
 

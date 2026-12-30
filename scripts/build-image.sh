@@ -68,6 +68,9 @@ fi
 kernel_release_file="$kernel_dir/include/config/kernel.release"
 [[ -s "$kernel_release_file" ]] || die "kernel release file is missing: $kernel_release_file"
 kernel_release=$(<"$kernel_release_file")
+if [[ -z "${INITRD_PATH:-}" && "${initrds[0]}" != "$rootfs_dir/boot/initrd.img-$kernel_release" ]]; then
+    die "initrd does not match kernel $kernel_release: ${initrds[0]}"
+fi
 mkdir -p "$image_dir"
 [[ ! -e "$image_path" ]] || die "output exists: $image_path; remove it explicitly before rebuilding"
 rootfs_used_mib=$(du -sm "$rootfs_dir" | awk '{print $1}')
@@ -164,7 +167,8 @@ done
 # times it writes into the label entry from the clock: the final pass stamps
 # every entry including that one, which makes this the second line of defence
 # rather than the first.
-mkfs.vfat --invariant -i "$esp_serial" -n "$BOOT_PARTITION_LABEL" "$boot_device"
+# 256 MiB defaults to FAT16 on dosfstools. U-Boot and the timestamp pass use FAT32.
+mkfs.vfat -F 32 --invariant -i "$esp_serial" -n "$BOOT_PARTITION_LABEL" "$boot_device"
 # The filesystem UUID and the directory hash seed are pinned together: they are
 # what the metadata and htree checksums are derived from, so a filesystem with
 # one of them left to mkfs.ext4 still differs from its twin in several hundred
@@ -359,7 +363,7 @@ for name in sorted(relative for relative in entries
 print(f'build-image: rootfs payload: {counts["f"]} files, {counts["d"]} directories, '
       f'{counts["l"]} symlinks, sha256 {digest.hexdigest()}')
 PY
-rsync -a --exclude=/boot --exclude=/boot/ "$rootfs_dir/" "$root_mount/"
+rsync -aHAX --numeric-ids --exclude=/boot "$rootfs_dir/" "$root_mount/"
 for alias in bin sbin lib; do
     [[ -L "$root_mount/$alias" && $(readlink "$root_mount/$alias") == "usr/$alias" ]] \
         || die "assembled image has broken merged-usr link: $alias"
@@ -460,9 +464,7 @@ fsinfo_sector, = struct.unpack_from('<H', boot, 0x30)
 if not bytes_per_sector or not sectors_per_cluster:
     sys.exit(f'esp-times: {device} has an empty BIOS parameter block')
 if fat_size16 or root_entries:
-    # mkfs.vfat only writes FAT12/16 for volumes of a few tens of MiB, so this is
-    # a layout change rather than corruption: the fixed root directory would have
-    # to be walked before the clustered one.
+    # FAT12/16 use a fixed root directory and a different BPB layout.
     sys.exit(f'esp-times: {device} is not FAT32; the boot partition layout changed')
 
 cluster_size = sectors_per_cluster * bytes_per_sector

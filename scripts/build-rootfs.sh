@@ -26,7 +26,9 @@ source "$REPO_ROOT/scripts/lib/build-timestamps.sh"
 pin_build_timestamps
 
 command -v mmdebstrap >/dev/null 2>&1 || die "mmdebstrap is required on the Linux build host"
-command -v qemu-riscv64-static >/dev/null 2>&1 || die "qemu-riscv64-static is required for riscv64 customization"
+# shellcheck source=lib/qemu.sh
+source "$REPO_ROOT/scripts/lib/qemu.sh"
+qemu_path=$(riscv_emulator)
 command -v rsync >/dev/null 2>&1 || die "rsync is required"
 [[ -f /usr/share/keyrings/debian-archive-keyring.gpg ]] \
     || die "missing Debian archive keyring: install debian-archive-keyring"
@@ -44,9 +46,6 @@ readonly overlay_dir="$REPO_ROOT/rootfs/overlay"
 readonly board_package_dir="$REPO_ROOT/$OUTPUT_ROOT/$board/packages"
 readonly snapshot="$DEBIAN_SNAPSHOT"
 readonly debian_keyring=/usr/share/keyrings/debian-archive-keyring.gpg
-# Privileged builds use mmdebstrap's root mode rather than nesting another
-# user namespace.
-readonly mmdebstrap_mode=root
 
 [[ ! -e "$rootfs_dir" ]] || die "output exists: $rootfs_dir; remove it explicitly before rebuilding"
 mkdir -p "$output_dir"
@@ -62,40 +61,9 @@ shopt -u nullglob
 [[ ${#early_gpu_packages[@]} -eq 1 ]] \
     || die "expected exactly one GPU package in $board_package_dir; run make BOARD=$board gpu-package"
 
-mapfile -t packages < <(
-    awk '
-        /^[[:space:]]*#/ || /^[[:space:]]*$/ { next }
-        { print }
-    ' "$package_dir/base.list" "$package_dir/desktop.list" \
-      "$package_dir/development.list" "$package_dir/board-tools.list"
-)
-[[ ${#packages[@]} -gt 0 ]] || die "package manifest is empty"
-include_list=$(IFS=,; echo "${packages[*]}")
-
-mmdebstrap_attempt=1
-while :; do
-    if mmdebstrap \
-        --mode="$mmdebstrap_mode" \
-        --format=directory \
-        --architectures="$TARGET_ARCH" \
-        --variant=apt \
-        --components=main,contrib,non-free-firmware \
-        --keyring="$debian_keyring" \
-        --aptopt='Acquire::Check-Valid-Until "false"' \
-        --aptopt='Acquire::Retries "5"' \
-        --include="$include_list" \
-        "$DEBIAN_SUITE" "$rootfs_dir" "$snapshot"; then
-        break
-    fi
-    if (( mmdebstrap_attempt >= 3 )); then
-        die "mmdebstrap failed after $mmdebstrap_attempt attempts"
-    fi
-    printf 'build-rootfs: mmdebstrap attempt %s failed; retrying snapshot download\n' \
-        "$mmdebstrap_attempt" >&2
-    rm -rf "$rootfs_dir"
-    ((mmdebstrap_attempt += 1))
-    sleep 10
-done
+# shellcheck source=lib/bootstrap.sh
+source "$REPO_ROOT/scripts/lib/bootstrap.sh"
+prepare_debian_base
 
 # Files that exist in a checkout but are not part of the image: .DS_Store from
 # anyone who has opened the tree in Finder, and bytecode from anyone who has
@@ -116,6 +84,7 @@ chmod 0755 "$rootfs_dir/usr/libexec/jh7110-prepare" \
     "$rootfs_dir/usr/libexec/jh7110-greeter" \
     "$rootfs_dir/usr/bin/jh7110-oobe" \
     "$rootfs_dir/usr/bin/jh7110-info" \
+    "$rootfs_dir/usr/bin/jh7110-gpu" \
     "$rootfs_dir/usr/bin/jh7110-test-graphics" \
     "$rootfs_dir/usr/bin/jh7110-diagnostics" \
     "$rootfs_dir/usr/bin/jh7110-welcome" \
@@ -177,22 +146,10 @@ fi
 printf '%s\n' "$TIMEZONE" > "$rootfs_dir/etc/timezone"
 ln -sfn "/usr/share/zoneinfo/$TIMEZONE" "$rootfs_dir/etc/localtime"
 
-install -d -m 0755 "$rootfs_dir/etc/apt/sources.list.d"
-cat > "$rootfs_dir/etc/apt/sources.list.d/debian.sources" <<EOF
-Types: deb
-URIs: $DEBIAN_MAINLAND_MIRROR $DEBIAN_OFFICIAL_MIRROR
-Suites: $DEBIAN_SUITE
-Components: main contrib non-free-firmware
-Architectures: $TARGET_ARCH
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
-
-Types: deb
-URIs: $DEBIAN_SECURITY_MAINLAND_MIRROR $DEBIAN_SECURITY_OFFICIAL_MIRROR
-Suites: ${DEBIAN_SUITE}-security
-Components: main contrib non-free-firmware
-Architectures: $TARGET_ARCH
-Signed-By: /usr/share/keyrings/debian-archive-keyring.gpg
-EOF
+# shellcheck source=../rootfs/overlay/etc/jh7110/mirrors.conf
+source "$overlay_dir/etc/jh7110/mirrors.conf"
+[[ "$JH7110_MIRROR_SUITE" == "$DEBIAN_SUITE" ]] || die "runtime suite differs from build suite"
+env JH7110_ETC="$JH7110_ETC" "$rootfs_dir/usr/local/sbin/jh7110-mirror" auto
 rm -f "$rootfs_dir/etc/apt/sources.list"
 install -d -m 0755 "$rootfs_dir/etc/apt/apt.conf.d"
 cat > "$rootfs_dir/etc/apt/apt.conf.d/80-jh7110-network" <<'EOF'
@@ -214,17 +171,10 @@ cleanup_qemu() {
     rm -f "$qemu_target"
 }
 trap cleanup_qemu EXIT
-install -m 0755 "$(command -v qemu-riscv64-static)" "$qemu_target"
+install -m 0755 "$qemu_path" "$qemu_target"
 
-shopt -s nullglob
-gpu_packages=("$board_package_dir"/jh7110-pvr-rogue_*.deb)
-shopt -u nullglob
-[[ ${#gpu_packages[@]} -eq 1 ]] || die "expected exactly one GPU package in $board_package_dir; run make BOARD=$board gpu-package"
-gpu_deb_name=
-if [[ ${#gpu_packages[@]} -eq 1 ]]; then
-    gpu_deb_name=$(basename "${gpu_packages[0]}")
-    install -m 0644 "${gpu_packages[0]}" "$rootfs_dir/tmp/$gpu_deb_name"
-fi
+gpu_deb_name=$(basename "${early_gpu_packages[0]}")
+install -m 0644 "${early_gpu_packages[0]}" "$rootfs_dir/tmp/$gpu_deb_name"
 
 chroot "$rootfs_dir" /usr/bin/env -i \
     HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin \
@@ -241,17 +191,55 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         # install to explain.  -E is set, so the trap reaches the loops, and
         # what it prints is the check that failed, path and all.
         trap "echo \"rootfs: check failed: \$BASH_COMMAND\" >&2" ERR
-        if [[ -n "${GPU_DEB_NAME:-}" ]]; then
-            dpkg --install "/tmp/$GPU_DEB_NAME"
-            rm -f "/tmp/$GPU_DEB_NAME"
-        fi
-        : > /etc/locale.gen
+        dpkg --install "/tmp/$GPU_DEB_NAME"
+        rm -f "/tmp/$GPU_DEB_NAME"
         for locale_name in $SUPPORTED_LOCALES; do
-            printf "%s UTF-8\\n" "$locale_name" >> /etc/locale.gen
+            LC_ALL="$locale_name" locale charmap | grep -Fx UTF-8 >/dev/null
         done
-        locale-gen
         update-locale LANG="$DEFAULT_LOCALE" LANGUAGE="$DEFAULT_LANGUAGE" \
             LC_MESSAGES="$DEFAULT_LOCALE"
+        # update-locale validates the settings but writes a Perl hash in
+        # random order. Canonicalize its output without replacing the PAM link.
+        test /etc/default/locale -ef /etc/locale.conf
+        grep -Fxq "LANG=$DEFAULT_LOCALE" /etc/locale.conf
+        grep -Fxq "LANGUAGE=$DEFAULT_LANGUAGE" /etc/locale.conf
+        grep -Fxq "LC_MESSAGES=$DEFAULT_LOCALE" /etc/locale.conf
+        LC_ALL=C sort -o /etc/locale.conf /etc/locale.conf
+        test -s /etc/dpkg/dpkg.cfg.d/60-jh7110-languages
+        test -s /usr/share/locale/zh_CN/LC_MESSAGES/xfce4-session.mo
+        test -s /usr/share/locale/zh_CN/LC_MESSAGES/apt.mo
+        test -s /usr/share/backgrounds/jh7110/avatar.svg
+        test -s /usr/share/backgrounds/jh7110/horizon.svg
+        test -s /usr/share/backgrounds/jh7110/mark.svg
+        test -s /etc/lightdm/lightdm-gtk-greeter.conf.d/60-jh7110.conf
+        test -x /usr/bin/fcitx5
+        test -s /usr/share/dbus-1/services/org.a11y.Bus.service
+        # LightDM enumerates this directory before it creates per-user data.
+        install -d -m 0750 -o root -g lightdm /var/lib/lightdm/data
+        test -x /usr/libexec/polkit-mate-authentication-agent-1
+        test -s /usr/lib/systemd/user/dbus.service
+        test -s /usr/lib/systemd/user/pipewire.service
+        test -s /usr/lib/systemd/system/rtkit-daemon.service
+        test -x /usr/bin/xdg-open
+        test -x /usr/bin/xauth
+        test -x /usr/bin/zstd
+        test -x /usr/bin/jh7110-gpu
+        test -x /usr/local/bin/jh7110-mirror
+        test -x /usr/sbin/wpa_supplicant
+        # The BSP trusts the upstream regdb keys in net/wireless/certs.
+        # Debian installs a different signature by default. Switch both
+        # files as a pair, keeping the packages upgradable via alternatives.
+        update-alternatives --set regulatory.db /lib/firmware/regulatory.db-upstream
+        test "$(readlink -f /lib/firmware/regulatory.db)" = /usr/lib/firmware/regulatory.db-upstream
+        test "$(readlink -f /lib/firmware/regulatory.db.p7s)" = /usr/lib/firmware/regulatory.db.p7s-upstream
+        test -s /usr/lib/firmware/regulatory.db
+        test -s /usr/lib/firmware/regulatory.db.p7s
+        test -x /usr/bin/clinfo
+        test -x /usr/bin/vulkaninfo
+        test -f /usr/share/fcitx5/inputmethod/pinyin.conf
+        test -s /usr/lib/apt/methods/mirror
+        test -s /etc/apt/mirrors/jh7110-debian.list
+        test -s /etc/apt/mirrors/jh7110-security.list
         passwd --lock root
         systemctl preset-all
         systemctl enable NetworkManager systemd-timesyncd ssh lightdm jh7110-prepare jh7110-pvr zramswap
@@ -312,6 +300,8 @@ chroot "$rootfs_dir" /usr/bin/env -i \
             systemd-networkd.service systemd-networkd.socket \
             systemd-networkd-wait-online.service \
             apt-daily.timer apt-daily-upgrade.timer \
+            podman.socket podman.service podman-auto-update.timer \
+            podman-restart.service netavark-dhcp-proxy.socket ssh.socket \
             jh7110-ha.service
         do
             service_state=$(systemctl is-enabled "$service" 2>/dev/null || true)
@@ -494,11 +484,10 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         # the reader to a file that does not exist.
         install -o lightdm -g adm -m 0640 /dev/null /var/log/jh7110-oobe.log
         [[ $(stat -c "%U %G %a" /var/log/jh7110-oobe.log) == "lightdm adm 640" ]]
-        # The menu entry is how the welcome text is found on the desktop; a
-        # desktop file that does not name an existing program is a menu item
-        # that does nothing when it is clicked.
-        test -s /usr/share/applications/jh7110-welcome.desktop
-        grep -q "^Exec=/usr/bin/jh7110-welcome$" /usr/share/applications/jh7110-welcome.desktop
+        # Exercise both the desktop launcher and the non-graphical command.
+        grep -Fxq "Exec=/usr/bin/jh7110-welcome --window" /usr/share/applications/jh7110-welcome.desktop
+        grep -Fxq "Terminal=false" /usr/share/applications/jh7110-welcome.desktop
+        LC_ALL=zh_CN.UTF-8 /usr/bin/jh7110-welcome | grep -F "jh7110-mirror status" >/dev/null
         test -x /usr/libexec/jh7110-oobe-backend
         test -s /usr/lib/jh7110/oobe.py
         # Importing the wizard module writes compiled bytecode beside it, in a
@@ -533,7 +522,7 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         # snapshot update that drops one would otherwise ship an image that
         # boots to a desktop with no GL and no EGL, so fail the build here.
         for graphics_library in libEGL.so.1 libEGL_mesa.so.0 libGLX_mesa.so.0 \
-            libGLESv2.so.2 libgbm.so.1 libvulkan.so.1 \
+            libGLESv2.so.2 libgbm.so.1 libvulkan.so.1 libOpenCL.so.1 libxcb-dri2.so.0 \
             dri/swrast_dri.so dri/kms_swrast_dri.so; do
             graphics_matches=(/usr/lib/*-linux-gnu/$graphics_library)
             # An unmatched glob stays literal and a match can be an empty file,
@@ -544,12 +533,20 @@ chroot "$rootfs_dir" /usr/bin/env -i \
                 exit 1
             fi
         done
-        # Vulkan is the only hardware acceleration path on this board, and it
-        # is provided by the GPU package rather than by Debian.  Assert the
-        # installed contract (ICD manifest plus its library) so a packaging
-        # regression fails the build instead of the first boot of the board.
+        # Load the ICDs inside the RISC-V chroot. This resolves transitive
+        # dependencies without requiring a GPU on the build host.
         test -s /etc/vulkan/icd.d/icdconf.json
         test -s /usr/lib/libVK_IMG.so
+        test -s /etc/OpenCL/vendors/IMG.icd
+        test -s /usr/lib/libPVROCL.so
+        python3 -B - <<"PY"
+from ctypes import CDLL
+CDLL("libvulkan.so.1").vkGetInstanceProcAddr
+CDLL("libOpenCL.so.1").clGetPlatformIDs
+CDLL("libVK_IMG.so").vk_icdGetInstanceProcAddr
+CDLL("libPVROCL.so").clIcdGetPlatformIDsKHR
+CDLL("libpvr_dri_support.so").PVRDRIRegisterVersionedCallbacksV2
+PY
         # These carry the identities and the clock of the machine that built the
         # image rather than anything the image is meant to have: dpkg and apt log
         # each step with the time it ran, and the machine id and host keys are
@@ -594,6 +591,7 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         # openssh-server generates host keys when it is installed, so an image
         # that kept them would look entirely normal and be one machine.
         apt-get clean
+        rm -rf /var/lib/apt/lists/*
         if [[ -s /etc/machine-id ]]; then
             echo "rootfs: the image ships a machine id; it belongs on the board" >&2
             exit 1

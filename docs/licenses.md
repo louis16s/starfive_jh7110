@@ -24,6 +24,15 @@ committed to Git. Any change of archive, DDK version, source commit or
 redistribution scope requires updating `sources.lock`, this record and the
 release review before publishing.
 
+## Optional PowerVR Mesa package
+
+The private EGL/GLES package uses the Mesa 22.1.3 source archive and
+StarFive Buildroot patches pinned in `sources.lock`. Packaging checks the
+upstream license file against the vendor hash list. The Debian package
+ships that file as `/usr/share/doc/jh7110-pvr-mesa/copyright` and records
+the source URL, SHA-256, patch revision and DDK version in `SOURCE`.
+The proprietary DDK remains a separate dependency.
+
 ## Other components
 
 Linux, U-Boot, OpenSBI, Mesa, FFmpeg, GStreamer, Debian packages and board

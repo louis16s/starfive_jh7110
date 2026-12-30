@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Select a specific PowerVR implementation for a single child process.
+set -Eeuo pipefail
+
+die() { echo "jh7110-gpu: $*" >&2; exit 1; }
+usage() {
+    cat <<'EOF'
+用法  jh7110-gpu {vulkan|opencl|egl} [程序 [参数…]]
+不指定程序时，分别列出 Vulkan 设备、OpenCL 设备或测试 GLES 绘制和像素回读。
+EOF
+}
+case "${1:-}" in
+    vulkan)
+        shift
+        manifest=/etc/vulkan/icd.d/icdconf.json
+        [[ -s "$manifest" && -s /usr/lib/libVK_IMG.so ]] || die "没有找到 IMG Vulkan 驱动"
+        export VK_DRIVER_FILES="$manifest" VK_ICD_FILENAMES="$manifest"
+        if (($# == 0)); then set -- vulkaninfo --summary; fi
+        ;;
+    opencl)
+        shift
+        manifest=/etc/OpenCL/vendors/IMG.icd
+        [[ -s "$manifest" && -s /usr/lib/libPVROCL.so ]] || die "没有找到 IMG OpenCL 驱动"
+        export OCL_ICD_VENDORS="$manifest"
+        if (($# == 0)); then
+            # clinfo -l also succeeds when no ICD publishes a device.
+            devices=$(LC_ALL=C timeout 30 clinfo -l) || die "OpenCL 设备枚举失败或超时"
+            printf '%s\n' "$devices"
+            grep -Eiq 'Device #[0-9]+:.*(PowerVR|Rogue|BXE)' <<<"$devices" \
+                || die "没有检测到 PowerVR OpenCL 设备"
+            exit 0
+        fi
+        ;;
+    egl)
+        shift
+        prefix=/opt/jh7110/pvr
+        lib="$prefix/lib"
+        for file in libEGL.so.1 libGLESv2.so.2 libglapi.so.0 libgbm.so.1 dri/pvr_dri.so; do
+            [[ -s "$lib/$file" ]] || die "请先安装与系统匹配的 jh7110-pvr-mesa 扩展包"
+        done
+        export LD_LIBRARY_PATH="$lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+        export LIBGL_DRIVERS_PATH="$lib/dri" MESA_LOADER_DRIVER_OVERRIDE=pvr
+        if (($# == 0)); then
+            export EGL_PLATFORM="${EGL_PLATFORM:-surfaceless}"
+            set -- "$prefix/bin/egl-check"
+        fi
+        ;;
+    -h|--help) usage; exit 0 ;;
+    *) usage >&2; exit 2 ;;
+esac
+exec "$@"

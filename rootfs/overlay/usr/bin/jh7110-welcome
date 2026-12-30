@@ -1,48 +1,104 @@
-#!/usr/bin/env bash
-# What a new board says to the person who just finished setting it up.
-#
-# The setup wizard ends by starting the desktop, and the first login is the
-# only moment when somebody is looking for what to do next.  This is that: what
-# the machine is, how the account model works, and the four commands that are
-# worth knowing.  It prints; it changes nothing.
-#
-#     jh7110-welcome
-set -Eeuo pipefail
+#!/usr/bin/python3
+"""Show the shortcuts for this board in the XFCE menu or a terminal."""
+import argparse
+import os
+from pathlib import Path
 
-readonly PROGRAM=jh7110-welcome
-readonly BOARD_CONFIG=/etc/jh7110/board.conf
-readonly STATE_DIR=${JH7110_STATE_DIR:-/var/lib/jh7110}
-readonly REPOSITORY=https://github.com/louis16s/starfive_jh7110
+DOCS = "https://github.com/louis16s/starfive_jh7110#readme"
+ART = Path(__file__).resolve().parents[1] / "share/backgrounds/jh7110"
 
-board_name=unknown
-board_id=unknown
-if [[ -r "$BOARD_CONFIG" ]]; then
-    # shellcheck source=/dev/null
-    board_id=$(bash -c 'source "$1" >/dev/null 2>&1; printf %s "${BOARD_ID:-unknown}"' _ "$BOARD_CONFIG")
-    # shellcheck source=/dev/null
-    board_name=$(bash -c 'source "$1" >/dev/null 2>&1; printf %s "${BOARD_NAME:-unknown}"' _ "$BOARD_CONFIG")
-fi
-readonly board_id board_name
 
-printf '\n%s\n' "$board_name (JH7110, $board_id)"
-printf '%s\n\n' "$(printf '=%.0s' $(seq 1 $(( ${#board_name} + 20 ))))"
+def board_name():
+    path = Path(os.environ.get("JH7110_ETC", "/etc")) / "jh7110/board.conf"
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if line.startswith("BOARD_NAME="):
+                return line.partition("=")[2].strip().strip("\"'") or "JH7110"
+    except OSError:
+        pass
+    return "JH7110"
 
-printf 'Your account is an administrator.  Root has no password and cannot be\n'
-printf 'logged into: everything that needs more than your account goes through\n'
-printf 'sudo, which is also why nothing here asks you for a root password.\n\n'
 
-printf 'Worth knowing\n'
-printf '  jh7110-info            what this board is: display, GPU, memory, thermals\n'
-printf '  jh7110-diagnostics     collect a report to attach to a bug report;\n'
-printf '                         passwords and keys are filtered out of it\n'
-printf '  jh7110-test-graphics   whether hardware acceleration actually works\n'
-printf '  sudo jh7110-oobe --reset\n'
-printf '                         run the setup again from the next login\n\n'
+def content():
+    language = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES")
+                or os.environ.get("LANG") or "en_US")
+    chinese = language.lower().startswith("zh")
 
-if [[ -r "$STATE_DIR/oobe-state.json" ]]; then
-    printf 'The setup recorded what it did in %s/oobe-state.json.\n' "$STATE_DIR"
-    printf 'The report it took of the hardware is in %s/hardware.json.\n\n' "$STATE_DIR"
-fi
+    def tr(zh, en):
+        return zh if chinese else en
 
-printf 'Project and documentation: %s\n' "$REPOSITORY"
-printf 'Board notes, including what is known not to work, are in docs/ there.\n\n'
+    return (
+        tr("JH7110 板卡信息", "JH7110 Board Information"),
+        tr("Ctrl + 空格切换中英文。使用 sudo 时请输入登录密码。",
+           "Press Ctrl + Space to switch input methods. Use sudo with your login password."),
+        [
+            ("jh7110-info", tr("查看显示、内存和温度", "Display, memory and temperature")),
+            ("jh7110-test-graphics", tr("检查图形加速", "Check graphics acceleration")),
+            ("jh7110-mirror status", tr("检查软件源连接", "Check package mirrors")),
+            ("jh7110-diagnostics", tr("生成诊断报告", "Collect a diagnostic report")),
+        ],
+        tr("项目文档", "Project documentation"),
+    )
+
+
+def window():
+    import gi
+    gi.require_version("Gtk", "3.0")
+    gi.require_version("Gdk", "3.0")
+    from gi.repository import Gdk, GdkPixbuf, Gtk, Pango
+
+    title, hint, commands, docs = content()
+    win = Gtk.Window(title=title)
+    win.set_position(Gtk.WindowPosition.CENTER)
+    win.set_icon_from_file(str(ART / "avatar.svg"))
+    win.connect("destroy", Gtk.main_quit)
+    win.connect("key-press-event", lambda w, e: w.close() if e.keyval == Gdk.KEY_Escape else False)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=14, margin=20)
+    win.add(box)
+    header = Gtk.Box(spacing=14)
+    icon = GdkPixbuf.Pixbuf.new_from_file_at_scale(str(ART / "avatar.svg"), 56, 56, True)
+    header.add(Gtk.Image.new_from_pixbuf(icon))
+    name = Gtk.Label(xalign=0)
+    name.set_text(board_name())
+    attrs = Pango.AttrList()
+    attrs.insert(Pango.attr_scale_new(1.4))
+    attrs.insert(Pango.attr_weight_new(Pango.Weight.BOLD))
+    name.set_attributes(attrs)
+    header.pack_start(name, True, True, 0)
+    header.pack_end(Gtk.LinkButton.new_with_label(DOCS, docs), False, False, 0)
+    box.add(header)
+    help_text = Gtk.Label(label=hint, xalign=0)
+    help_text.set_max_width_chars(52)
+    help_text.set_line_wrap(True)
+    box.add(help_text)
+    rows = Gtk.ListBox(selection_mode=Gtk.SelectionMode.NONE)
+    rows.set_header_func(lambda row, before: row.set_header(Gtk.Separator() if before else None))
+    for command, summary in commands:
+        row = Gtk.Box(spacing=22, margin=12)
+        code = Gtk.Label(label=command, selectable=True, xalign=0)
+        code.get_style_context().add_class("monospace")
+        row.pack_start(code, True, True, 0)
+        row.pack_end(Gtk.Label(label=summary, xalign=1), False, False, 0)
+        rows.add(row)
+    box.add(rows)
+    return win
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--window", action="store_true")
+    if parser.parse_args().window:
+        win = window()
+        win.show_all()
+        from gi.repository import Gtk
+        Gtk.main()
+        return
+    _, hint, commands, docs = content()
+    print(board_name(), hint, "", sep="\n")
+    for command, summary in commands:
+        print(f"  {command:<24} {summary}")
+    print(f"\n{docs}  {DOCS}")
+
+
+if __name__ == "__main__":
+    main()

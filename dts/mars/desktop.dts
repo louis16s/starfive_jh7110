@@ -6,10 +6,9 @@
  * Milk-V Mars inherits jh7110-common.dtsi, which has no reserved-memory node,
  * so CMA falls back to the built-in CONFIG_CMA_SIZE_MBYTES default while the
  * display, GPU and VPU drivers allocate every framebuffer and GEM buffer
- * through it.  With the 16 MiB default a single 1080p XRGB8888 buffer pair
- * already exceeds the pool: allocations fail outright or the kernel spends the
- * frame migrating pages out of the pool, which shows up as HDMI modes failing
- * to set and as stutter in the desktop.
+ * through it. Two 1080p XRGB8888 buffers consume about 15.8 MiB before
+ * alignment. With the 16 MiB default, other clients can cause allocation
+ * failures or stutter while the kernel migrates pages out of the pool.
  *
  * VisionFive 2 gets this region from jh7110-starfive-visionfive-2.dtsi; this
  * node is that board's proven configuration copied verbatim, including the
@@ -17,6 +16,30 @@
  * so the pages still serve as page cache when no device has claimed them.
  */
 / {
+    /* The JH7110 routes I2STX0 internally to the HDMI transmitter. */
+    snd-card1 {
+        compatible = "simple-audio-card";
+        #address-cells = <1>;
+        #size-cells = <0>;
+        simple-audio-card,name = "Mars-HDMI";
+
+        simple-audio-card,dai-link@0 {
+            reg = <0>;
+            format = "i2s";
+            mclk-fs = <256>;
+            bitclock-master = <&mars_hdmi_cpu>;
+            frame-master = <&mars_hdmi_cpu>;
+
+            mars_hdmi_cpu: cpu {
+                sound-dai = <&i2stx0>;
+            };
+
+            codec {
+                sound-dai = <&hdmi>;
+            };
+        };
+    };
+
     reserved-memory {
         #address-cells = <2>;
         #size-cells = <2>;
@@ -33,7 +56,21 @@
     };
 };
 
+&i2stx0 {
+    pinctrl-names = "default";
+    pinctrl-0 = <&mars_mclk_pins>;
+    status = "okay";
+};
+
 &sysgpio {
+    /* Mars v1.11 and v1.21 schematics, sheet 7: U2 feeds GPIO4 via R10. */
+    mars_mclk_pins: mclk-ext-0 {
+        mclk-ext-pins {
+            pinmux = <GPIOMUX(4, GPOUT_LOW, GPOEN_DISABLE, GPI_SYS_MCLK_EXT)>;
+            input-enable;
+        };
+    };
+
     mars_hdmi_pins: mars-hdmi-0 {
         scl-pins {
             pinmux = <GPIOMUX(0, GPOUT_SYS_HDMI_DDC_SCL, GPOEN_SYS_HDMI_DDC_SCL, GPI_SYS_HDMI_DDC_SCL)>;

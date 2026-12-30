@@ -39,6 +39,7 @@ pin_build_timestamps
 mkdir -p "$output_dir"
 kernel_make() {
     env -u BOARD -u BUILD_TYPE -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+        MAKEFILES="$REPO_ROOT/scripts/lib/rogue-kbuild.mk" \
         make -C "$kernel_source" O="$output_dir" ARCH=riscv \
         CROSS_COMPILE="$cross_compile" CC="$compiler" "$@"
 }
@@ -77,10 +78,30 @@ for symbol in SWAP ZRAM_BACKEND_LZ4 ZRAM_BACKEND_LZO ZRAM_DEF_COMP_LZ4; do
     "$kernel_source/scripts/config" --file "$output_dir/.config" --enable "$symbol"
 done
 "$kernel_source/scripts/config" --file "$output_dir/.config" --disable ZRAM_DEF_COMP_LZORLE
+# Debian ships Podman, wireguard-tools and nftables. Without OverlayFS and
+# veth/bridge a fresh installation cannot start a normal container.
+desktop_features=(
+    AUDIT EXT4_FS_SECURITY MEMCG CGROUP_PIDS CGROUP_FREEZER CPUSETS CGROUP_DEVICE
+    CGROUP_CPUACCT BLK_CGROUP NF_TABLES_INET NF_TABLES_IPV6
+    NFT_CT NFT_NAT NFT_MASQ NFT_REJECT NFT_REJECT_INET
+    IP6_NF_IPTABLES IP6_NF_FILTER IP6_NF_NAT NETFILTER_XT_MATCH_ADDRTYPE
+    NETFILTER_XT_MATCH_COMMENT
+)
+desktop_modules=(OVERLAY_FS BRIDGE VETH WIREGUARD)
+for symbol in "${desktop_features[@]}"; do
+    "$kernel_config" --file "$output_dir/.config" --enable "$symbol"
+done
+for symbol in "${desktop_modules[@]}"; do
+    "$kernel_config" --file "$output_dir/.config" --module "$symbol"
+done
 kernel_make olddefconfig
+for symbol in "${desktop_features[@]}" "${desktop_modules[@]}"; do
+    grep -Eqx "CONFIG_${symbol}=(y|m)" "$output_dir/.config" \
+        || die "required desktop feature missing: CONFIG_$symbol"
+done
 # Fail before the expensive build if the locked BSP loses graphics support, the
 # sandbox userspace needs, or the interactive settings applied above.
-for symbol in DRM DRM_VERISILICON STARFIVE_INNO_HDMI DRM_IMG_ROGUE SWAP ZRAM_BACKEND_LZ4 VT VT_CONSOLE FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION USB_HID CMA DMA_CMA SECCOMP SECCOMP_FILTER CPU_FREQ_DEFAULT_GOV_SCHEDUTIL; do
+for symbol in SND_SIMPLE_CARD SND_DESIGNWARE_I2S DW_AXI_DMAC DRM DRM_VERISILICON STARFIVE_INNO_HDMI DRM_IMG_ROGUE SIFIVE_CCACHE SWAP ZRAM_BACKEND_LZ4 VT VT_CONSOLE FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION USB_HID CMA DMA_CMA SECCOMP SECCOMP_FILTER CPU_FREQ_DEFAULT_GOV_SCHEDUTIL; do
     grep -qx "CONFIG_${symbol}=y" "$output_dir/.config" \
         || die "required BSP option missing: CONFIG_$symbol"
 done
@@ -88,18 +109,61 @@ grep -qx "CONFIG_ZRAM=m" "$output_dir/.config" \
     || die "required zram module missing: CONFIG_ZRAM=m"
 grep -qx "CONFIG_HZ=250" "$output_dir/.config" \
     || die "kernel tick rate is not 250 Hz: $(grep '^CONFIG_HZ=' "$output_dir/.config" || echo 'CONFIG_HZ unset')"
+# Kbuild looks in O= before VPATH. Keep the locked source tree pristine.
+stage_kernel_patch() {
+    local file=$1 patch_file=$2
+    mkdir -p "$output_dir/${file%/*}"
+    patch --batch --forward --fuzz=0 -o "$output_dir/$file.tmp" "$kernel_source/$file" \
+        < "$REPO_ROOT/scripts/lib/$patch_file"
+    mv -f "$output_dir/$file.tmp" "$output_dir/$file"
+}
+# GCC 14 rejects NULL integer arguments. A non-MLO AP uses link 0 and
+# cfg80211 add_key takes link_id = -1 for non-MLO connections.
+stage_kernel_patch drivers/net/wireless/eswin/fullmac/ecrnx_main.c eswin-cfg80211.patch
+stage_kernel_patch drivers/gpu/drm/img/img-rogue/services/server/env/linux/pvr_platform_drv.c \
+    pvr-platform.patch
 kernel_make -j"$jobs" Image modules dtbs
 
 build_desktop_dtb() {
-if [[ "$board" == mars ]]; then
-    command -v dtc >/dev/null 2>&1 || die "missing dtc"
-    "${cross_compile}gcc" -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
-        -I "$kernel_source/arch/riscv/boot/dts/starfive" \
-        -I "$kernel_source/include" \
-        "$REPO_ROOT/dts/mars/desktop.dts" -o "$output_dir/mars-desktop.dts"
-    dtc -I dts -O dtb -o "$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
-        "$output_dir/mars-desktop.dts"
-fi
+    if [[ "$board" == mars ]]; then
+        command -v dtc >/dev/null 2>&1 || die "missing dtc"
+        "${cross_compile}gcc" -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
+            -I "$kernel_source/arch/riscv/boot/dts/starfive" \
+            -I "$kernel_source/include" \
+            "$REPO_ROOT/dts/mars/desktop.dts" -o "$output_dir/mars-desktop.dts"
+        dtc -I dts -O dtb -o "$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
+            "$output_dir/mars-desktop.dts"
+    fi
+}
+
+verify_hdmi_audio() {
+    local tree=$1 link=/snd-card1/simple-audio-card,dai-link@0
+    local tx=/soc/i2s@120b0000 hdmi=/soc/hdmi@29590000 node source sink master pins
+    pins=/soc/pinctrl@13040000/mclk-ext-0
+    for node in /snd-card1 "$link" "$tx" /soc/dma-controller@16050000; do
+        [[ "$(fdtget -d okay "$tree" "$node" status)" == okay ]] \
+            || die "HDMI audio node disabled: $node"
+    done
+    [[ "$(fdtget "$tree" /snd-card1 compatible)" == simple-audio-card &&
+       "$(fdtget "$tree" "$link" format)" == i2s &&
+       "$(fdtget "$tree" "$tx" compatible)" == starfive,jh7110-i2stx0 &&
+       "$(fdtget "$tree" "$link" mclk-fs)" == 256 &&
+       "$(fdtget "$tree" /mclk-ext-clock clock-frequency)" == 12288000 ]] \
+        || die "invalid HDMI audio clock or interface"
+    # Input mux 0x1e selects MCLK_EXT. GPIO4, output disabled, input enabled.
+    [[ "$(fdtget -t x "$tree" "$pins/mclk-ext-pins" pinmux)" == 1e000404 &&
+       "$(fdtget "$tree" "$tx" pinctrl-0)" == "$(fdtget "$tree" "$pins" phandle)" ]] \
+        || die "HDMI MCLK pin is not wired to I2STX0"
+    fdtget "$tree" "$pins/mclk-ext-pins" input-enable >/dev/null \
+        || die "external MCLK input is disabled"
+    source=$(fdtget "$tree" "$tx" phandle)
+    sink=$(fdtget "$tree" "$hdmi" phandle)
+    master=$(fdtget "$tree" "$link/cpu" phandle)
+    [[ "$(fdtget "$tree" "$link/cpu" sound-dai)" == "$source" &&
+       "$(fdtget "$tree" "$link/codec" sound-dai)" == "$sink" &&
+       "$(fdtget "$tree" "$link" bitclock-master)" == "$master" &&
+       "$(fdtget "$tree" "$link" frame-master)" == "$master" ]] \
+        || die "HDMI audio link does not connect I2STX0 to the HDMI codec"
 }
 
 patch_8g_memory_dtb() {
@@ -108,6 +172,25 @@ patch_8g_memory_dtb() {
     command -v fdtget >/dev/null 2>&1 || die "missing fdtget"
     dtb_path="$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB"
     [[ -f "$dtb_path" ]] || die "missing selected DTB: $dtb_path"
+
+    # Check the actual binary device tree, including packaging-time rebuilds.
+    local node status compatible
+    [[ " $(fdtget "$dtb_path" / compatible) " == *" starfive,jh7110 "* ]] \
+        || die "DTB is missing the JH7110 machine compatible"
+    for node in /soc/gpu@18000000 /soc/hdmi@29590000 /soc/dc8200@29400000 /soc/cache-controller@2010000; do
+        case "$node" in
+            */gpu@*) compatible=img-gpu ;;
+            */hdmi@*) compatible=starfive,jh7110-hdmi ;;
+            */dc8200@*) compatible=starfive,jh7110-dc8200 ;;
+            *) compatible=starfive,jh7110-ccache ;;
+        esac
+        [[ " $(fdtget "$dtb_path" "$node" compatible) " == *" $compatible "* ]] \
+            || die "missing or incompatible $node"
+        status=$(fdtget -d okay "$dtb_path" "$node" status)
+        [[ "$status" == okay || "$status" == ok ]] || die "$node is disabled"
+    done
+
+    verify_hdmi_audio "$dtb_path"
 
     # Both target boards in this project are the 8GB variants. The locked BSP
     # DTS defaults to a 4GB memory node, while U-Boot has already verified the

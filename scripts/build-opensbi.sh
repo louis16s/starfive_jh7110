@@ -14,6 +14,9 @@ board=$1
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/board/$board/profile.conf"
+# shellcheck source=lib/build-timestamps.sh
+source "$REPO_ROOT/scripts/lib/build-timestamps.sh"
+pin_build_timestamps
 
 opensbi_source="$REPO_ROOT/$SOURCE_ROOT/$OPENSBI_SOURCE"
 output_dir="$REPO_ROOT/$OUTPUT_ROOT/$board/opensbi"

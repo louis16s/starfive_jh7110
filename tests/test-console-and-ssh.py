@@ -326,24 +326,44 @@ class WorkflowTests(unittest.TestCase):
     def test_the_preflight_job_runs_the_static_checks(self):
         steps = self.jobs["preflight"]["steps"]
         commands = "\n".join(str(step.get("run", "")) for step in steps)
-        self.assertIn("test-console-and-ssh.py", commands)
+        self.assertIn("make test", commands)
+        self.assertIn("test-console-and-ssh.py", read("Makefile"))
         self.assertIn("validate-profile.sh", commands)
         self.assertIn("bash -n", commands)
 
-    def test_a_rootfs_smoke_job_runs_before_the_expensive_half(self):
-        # The rootfs takes minutes and the compile takes the better part of an
-        # hour, so the checks that only need a rootfs are a job of their own
-        # that the build waits for.
-        smoke = self.jobs["rootfs-smoke"]
-        commands = "\n".join(str(step.get("run", "")) for step in smoke["steps"])
-        # A rootfs installs the GPU package, so a job that builds one without
-        # building that first fails - which is how this job failed its first
-        # time, fifteen minutes into mmdebstrap.
-        self.assertIn("gpu-package", commands)
-        self.assertIn("rootfs", commands)
-        self.assertIn("verify-rootfs-login.sh", commands)
-        needs = self.jobs["build"]["needs"]
-        self.assertIn("rootfs-smoke", needs)
+    def test_preview_only_cannot_build_or_publish(self):
+        inputs = self.workflow[True]["workflow_dispatch"]["inputs"]
+        self.assertFalse(inputs["preview_only"]["default"])
+        self.assertTrue(inputs["fast_build"]["default"])
+        for name in ("build", "publish"):
+            self.assertIn("!inputs.preview_only", self.jobs[name]["if"])
+        steps = self.jobs["preflight"]["steps"]
+        preview = next(step for step in steps if step.get("name") == "Upload UI previews")
+        self.assertEqual(preview["if"], "inputs.preview_only")
+        self.assertEqual(preview["with"]["path"], "build/previews/*/*.png")
+        env = {"BOARD": "mars", "BUILD_TYPE": "release", "PREVIEW_ONLY": "true"}
+        for release in ("true", "false"):
+            run = subprocess.run(["bash", "-ec", steps[0]["run"]], capture_output=True,
+                                 env=dict(env, PUBLISH=release))
+            self.assertEqual(run.returncode == 0, release == "false")
+
+    def test_one_rootfs_is_checked_and_used_in_the_image(self):
+        self.assertNotIn("rootfs-smoke", self.jobs)
+        job = self.jobs["build"]
+        self.assertIn("preflight", job["needs"])
+        commands = "\n".join(str(step.get("run", "")) for step in job["steps"])
+        self.assertEqual(len(re.findall(r" rootfs$", commands, re.M)), 1)
+        order = ["make gpu-package", " rootfs", "verify-rootfs-login.sh", "make fetch",
+                 "make kernel", " install-kernel", " image", " compress", " manifest"]
+        positions = [commands.index(command) for command in order]
+        self.assertEqual(positions, sorted(positions))
+        self.assertNotIn("$${{", read(".github/workflows/build.yml"))
+        for step in job["steps"]:
+            if any(goal in step.get("run", "") for goal in ("make fetch", "make kernel")):
+                self.assertIn("steps.verify.outputs.reuse != 'true'", step["if"])
+        for name in ("Build PVR GPU package", "Build Debian Trixie rootfs",
+                     "Check the rootfs can be logged into", "Install kernel package and generate initrd"):
+            self.assertNotIn("if", next(step for step in job["steps"] if step["name"] == name))
 
     def test_the_build_reads_its_state_after_it_writes_it(self):
         # Three checks in this block read state another part of the same block
@@ -372,7 +392,7 @@ class WorkflowTests(unittest.TestCase):
         script = read("scripts/build-rootfs.sh")
         self.assertLess(
             script.index("expected exactly one GPU package"),
-            script.index("if mmdebstrap \\"),
+            script.index("\nprepare_debian_base\n"),
             "the GPU package is only checked after mmdebstrap has run",
         )
 

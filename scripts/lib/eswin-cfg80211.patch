@@ -1,0 +1,12 @@
+--- ecrnx_main.c
++++ ecrnx_main.c
+@@ -1345,3 +1345,3 @@
+         {
+-            ecrnx_cfg80211_stop_ap(wiphy, dev, NULL);
++            ecrnx_cfg80211_stop_ap(wiphy, dev, 0);
+         }
+@@ -1710,3 +1710,3 @@
+         key_params.cipher = sme->crypto.cipher_group;
+-        ecrnx_cfg80211_add_key(wiphy, dev, NULL, sme->key_idx, false, NULL, &key_params);
++        ecrnx_cfg80211_add_key(wiphy, dev, -1, sme->key_idx, false, NULL, &key_params);
+     }
