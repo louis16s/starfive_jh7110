@@ -169,6 +169,74 @@ class MacBuild(unittest.TestCase):
                     mac.request("mars", "fast")
 
 
+class WorkflowCache(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        job = yaml.safe_load((ROOT / ".github/workflows/build.yml").read_text())["jobs"]["build"]
+        cls.steps = {s["name"]: s for s in job["steps"]}
+
+    def test_newest_generation_precedes_legacy_keys_and_repairs_get_a_fresh_key(self):
+        for restore_name, save_name, output, result in (
+                ("Restore Debian base", "Save clean Debian base", "base", "rootfs"),
+                ("Restore board binaries", "Save board binaries", "bsp", "verify")):
+            restore = self.steps[restore_name]
+            save = self.steps[save_name]
+            prefix = "ubuntu-24.04-${{ steps.keys.outputs." + output + " }}"
+            self.assertEqual(restore["with"]["restore-keys"].splitlines(),
+                             [prefix + "-run-", prefix])
+            self.assertEqual(restore["with"]["key"],
+                             prefix + "-run-${{ github.run_id }}-${{ github.run_attempt }}")
+            self.assertEqual(save["with"]["key"],
+                             "${{ steps." + restore["id"] + ".outputs.cache-primary-key }}")
+            self.assertEqual(save["with"]["path"], restore["with"]["path"])
+            self.assertIn("steps." + result + ".outputs.reuse != 'true'", save["if"])
+            self.assertIn("env.FAST == '1'", save["if"])
+            self.assertNotIn("cache-hit", save["if"])
+
+    def test_debian_cache_replacement_is_detected_even_after_a_remote_hit(self):
+        step = self.steps["Build Debian Trixie rootfs"]
+        self.assertEqual(step["id"], "rootfs")
+        # The bootstrap moves a bad entry aside before installing a fresh directory.
+        simulate = r'''
+            sudo() {
+                case $SCENARIO in
+                    cold) mkdir -p "$BASE_DIR" ;;
+                    damaged) mv "$BASE_DIR" "$BASE_DIR.invalid"; mkdir "$BASE_DIR" ;;
+                    failure) return 17 ;;
+                esac
+            }
+        '''
+        for scenario in ("cold", "valid", "damaged", "failure", "full"):
+            with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as tmp:
+                base = Path(tmp) / "base"
+                if scenario in ("valid", "damaged", "failure"):
+                    base.mkdir()
+                output = Path(tmp) / "outputs"
+                output.touch()
+                status = subprocess.run(["bash", "-euc", simulate + step["run"]], cwd=tmp,
+                                        env=dict(os.environ, BASE_DIR=str(base), BOARD="mars",
+                                                 FAST="0" if scenario == "full" else "1",
+                                                 GITHUB_OUTPUT=str(output), SCENARIO=scenario),
+                                        capture_output=True, text=True)
+                self.assertEqual(status.returncode, 17 if scenario == "failure" else 0, status.stderr)
+                if scenario in ("failure", "full"):
+                    self.assertEqual(output.read_text(), "")
+                else:
+                    self.assertEqual(output.read_text().strip(),
+                                     "reuse=true" if scenario == "valid" else "reuse=false")
+
+    def test_bsp_reuse_depends_on_local_validation(self):
+        step = self.steps["Check cached kernel, DTB, OpenSBI and U-Boot"]
+        self.assertEqual(step["id"], "verify")
+        for fast, code, reuse in (("1", 0, "true"), ("1", 1, "false"), ("0", 0, "false")):
+            with self.subTest(fast=fast, code=code), tempfile.TemporaryDirectory() as tmp:
+                out = Path(tmp) / "outputs"
+                subprocess.run(["bash", "-euc", 'python3() { return "$RESULT"; }\n' + step["run"]],
+                               env=dict(os.environ, FAST=fast, RESULT=str(code), BOARD="mars",
+                                        GITHUB_OUTPUT=str(out)), check=True, cwd=tmp)
+                self.assertEqual(out.read_text().strip(), "reuse=" + reuse)
+
+
 class Cache(unittest.TestCase):
     def setUp(self):
         # A simulated hit or failure must not look like the real build's log.

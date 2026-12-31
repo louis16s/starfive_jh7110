@@ -370,41 +370,10 @@ for alias in bin sbin lib; do
 done
 [[ -s "$root_mount/lib/ld-linux-riscv64-lp64d.so.1" ]] \
     || die "assembled image is missing its runtime ELF interpreter"
-install -d -m 0755 "$root_mount/boot"
-install -d -m 0755 "$boot_mount/extlinux" "$boot_mount/dtbs/$kernel_release"
-install -m 0644 "$kernel_dir/arch/riscv/boot/Image" "$boot_mount/Image-$kernel_release"
-install -m 0644 "$kernel_dir/arch/riscv/boot/Image" "$boot_mount/Image"
-install -m 0644 "${initrds[0]}" "$boot_mount/initrd.img-$kernel_release"
-install -m 0644 "${initrds[0]}" "$boot_mount/initrd.img"
-install -m 0644 "$kernel_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" "$boot_mount/dtbs/$kernel_release/$KERNEL_DTB"
+# shellcheck source=lib/boot-config.sh
+source "$REPO_ROOT/scripts/lib/boot-config.sh"
+write_boot_config
 
-# blkid answers from udev's cache, which can lag behind the partition table
-# sfdisk just wrote.  An empty PARTUUID used to be substituted straight into
-# extlinux.conf and fstab, so the build reported success and produced an image
-# that cannot find its root filesystem.
-root_partuuid=
-for _ in {1..40}; do
-    root_partuuid=$(blkid -s PARTUUID -o value "$root_device" || true)
-    [[ -n "$root_partuuid" ]] && break
-    sleep 0.25
-done
-[[ -n "$root_partuuid" ]] || die "blkid returned no PARTUUID for $root_device"
-[[ "${root_partuuid,,}" == "${root_guid,,}" ]] \
-    || die "root PARTUUID is '$root_partuuid', not the derived GUID '$root_guid'"
-sed \
-    -e "s|@KERNEL_RELEASE@|$kernel_release|g" \
-    -e "s|@KERNEL_DTB@|$KERNEL_DTB|g" \
-    -e "s|@ROOT_PARTUUID@|$root_partuuid|g" \
-    "$template" > "$boot_mount/extlinux/extlinux.conf"
-
-# There is deliberately no "previous kernel" boot entry: every image is built
-# from a fresh, empty boot partition (see the output-exists check above), so a
-# stale Image.previous can never be present and printing such an entry would
-# only produce a menu item that cannot boot.
-cat > "$root_mount/etc/fstab" <<EOF
-PARTUUID=$root_partuuid / ext4 defaults,noatime 0 1
-LABEL=$BOOT_PARTITION_LABEL /boot vfat umask=0077 0 2
-EOF
 # Everything the image holds is in place; the passes below are what remove the
 # build's own traces from it.  The kernel stamps s_mtime, s_wtime, s_mnt_count
 # and the lifetime write counter when it releases a filesystem, and only then, so

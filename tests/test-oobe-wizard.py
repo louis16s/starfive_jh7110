@@ -1063,6 +1063,36 @@ class SessionTests(unittest.TestCase):
         backend.fail_on = None
         self.assertTrue(session.apply_all("correct horse battery")[0])
 
+    def test_region_errors_do_not_leave_an_account_or_hostname(self):
+        for field, value in (("timezone", "Asia/Shangha"), ("keymap", "no-such-layout"),
+                             ("locale", "unknown.UTF-8")):
+            with self.subTest(field=field):
+                session, backend = self.session()
+                session.board["supported_locales"] = ["zh_CN.UTF-8"]
+                setattr(session, field, value)
+                self.assertEqual(session.apply_all("longenough")[:2], (False, "地区设置"))
+                self.assertEqual(backend.calls, [])
+
+    def test_changing_username_after_partial_success_never_creates_a_second_account(self):
+        session, backend = self.session(FakeBackend(fail_on="ConfigureSSH"))
+        self.assertFalse(session.apply_all("longenough")[0])
+        backend.fail_on = None
+        backend.calls.clear()
+        session.username = "someone"
+        self.assertEqual(session.apply_all("longenough")[:2], (False, "用户账户"))
+        self.assertEqual(backend.calls, [])
+        session.username = "tester"
+        self.assertTrue(session.apply_all("longenough")[0])
+
+    def test_lost_create_reply_recovers_the_login_before_a_retry(self):
+        session, backend = self.session(FakeBackend(fail_on="CreateUser"))
+        backend.state = {"username": "tester", "user_created": False}
+        self.assertFalse(session.apply_all("longenough")[0])
+        self.assertEqual(session.created_username, "tester")
+        session.username = "other"
+        self.assertEqual(session.apply_all("longenough")[:2], (False, "用户账户"))
+        self.assertEqual([p["username"] for m, p in backend.calls if m == "CreateUser"], ["tester"])
+
     def test_the_session_never_keeps_the_password(self):
         session, backend = self.session()
         session.apply_all("correct horse battery")
@@ -1574,6 +1604,46 @@ class WizardTests(Sandbox):
         self.assertEqual(wizard.current, "region")
         self.assertIn("时区", wizard.status.get_text())
 
+    def test_invalid_typed_region_can_be_corrected_before_any_writes(self):
+        wizard = self.wizard()
+        self.walk_to(wizard, "region")
+        for field, invalid, valid, message in (
+            (wizard.timezone_combo, "Asia/Shangha", "Asia/Shanghai", "时区"),
+            (wizard.keymap_combo, "missing-layout", "us", "键盘"),
+        ):
+            field.get_child().set_text(invalid)
+            self.advance(wizard)
+            self.assertEqual(wizard.current, "region")
+            self.assertIn(message, wizard.status.get_text())
+            self.assertEqual(self.backend.calls, [])
+            field.get_child().set_text(valid)
+        self.walk_to(wizard, "finish")
+        self.assertTrue(wizard.finish_done)
+        self.assertEqual([p["username"] for m, p in self.backend.calls if m == "CreateUser"],
+                         ["tester"])
+
+    def test_wizard_resumes_the_created_login_after_a_restart(self):
+        self.backend.state = {"username": "alice", "user_created": True, "display_name": "小艾",
+                              "hostname": "workbench", "timezone": "Asia/Tokyo",
+                              "keymap": "jp", "ssh_enabled": False}
+        wizard = self.wizard()
+        self.walk_to(wizard, "user")
+        self.assertEqual(wizard.username_entry.get_text(), "alice")
+        self.assertEqual(wizard.display_entry.get_text(), "小艾")
+        self.assertEqual(wizard.hostname_entry.get_text(), "workbench")
+        self.assertEqual(wizard.timezone_combo.get_child().get_text(), "Asia/Tokyo")
+        self.assertEqual(wizard.keymap_combo.get_child().get_text(), "jp")
+        self.assertFalse(wizard.ssh_switch.get_active())
+        self.assertFalse(wizard.username_entry.get_sensitive())
+        self.assertEqual(wizard.password_entry.get_text(), "")
+        wizard.password_entry.set_text("longenough")
+        wizard.confirm_entry.set_text("longenough")
+        self.advance(wizard)
+        self.walk_to(wizard, "finish")
+        self.assertTrue(wizard.finish_done)
+        self.assertEqual([p["username"] for m, p in self.backend.calls if m == "CreateUser"],
+                         ["alice"])
+
     def test_the_region_page_offers_the_locales_the_image_carries(self):
         # The board names the locales it generated, and the backend refuses
         # anything outside that list - so the page has to be built from the
@@ -1590,6 +1660,8 @@ class WizardTests(Sandbox):
         self.walk_to(wizard, "finish")
         self.assertIn("地区设置", wizard.finish_label.get_text())
         self.assertEqual(wizard.next_button.get_label(), "重试")
+        self.assertFalse(wizard.username_entry.get_sensitive())
+        self.assertEqual(wizard.username_entry.get_text(), "tester")
         self.backend.fail_on = None
         wizard.next_button.emit("clicked")
         self.settle()

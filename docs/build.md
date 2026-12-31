@@ -227,12 +227,23 @@ sudo make BOARD=visionfive2 compress
 sudo make BOARD=visionfive2 manifest
 ```
 
-The script refuses to assemble an image when the board DTB, kernel Image or initrd is missing. It writes the root partition PARTUUID into both `fstab` and `extlinux.conf`, so the image is not tied to `/dev/mmcblk*` naming.
+The assembler checks the board DTB, kernel and initrd, then verifies both GPT
+partition IDs on disk. In `fstab`, `/` and `/boot` use the respective board's
+PARTUUIDs. The root ID also appears in `extlinux.conf`. Images for the same
+board have reproducible IDs. Avoid connecting two clones of the same board's
+image simultaneously, as they share those IDs.
+
+Both boards boot `vmlinuz-<release>` and `initrd.img-<release>` from the FAT
+partition. Debian can enumerate that kernel and refresh the same initrd on a
+GPU package upgrade. `/Image` remains available for manual U-Boot commands.
+These layout changes apply to newly assembled images.
 
 ## CI and releases
 
-Select `all`, `visionfive2` or `mars` in **Build JH7110 Desktop**. CI runs host
-regressions and headless GTK checks, then starts one job per requested board.
+Select `all`, `visionfive2` or `mars` in **Build JH7110 Desktop**. Reusable
+calls default to `all` when the board is omitted. An explicitly empty board
+fails preflight. CI runs host regressions and headless GTK checks, then
+starts one job per requested board.
 Each job checks the actual rootfs it will assemble. A cold `all` build can
 bootstrap both boards at once. One job uploads the shared Debian cache.
 The artifact contains a manifest, checksummed image, packages and boot files.
@@ -260,7 +271,10 @@ package versions. The ESWIN Wi-Fi module uses the BSP timestamp so a new
 wall-clock time cannot invalidate its compiler cache. The manifest records
 both image and BSP epochs and the SHA-256 of any tracked working-tree patch.
 A SHA-256 mismatch triggers reconstruction. Locally, damaged entries are kept
-alongside the replacement under an `.invalid-` suffix. Use only trusted caches.
+alongside the replacement under an `.invalid-` suffix. Actions restores the
+newest generation for the same input key, falling back to the original key
+for older builds. A rebuilt base or BSP is saved under a fresh run and attempt
+number. A validated cache is reused without another upload. Use only trusted caches.
 
 Build the optional private PowerVR runtime separately with `make pvr-mesa` or
 the **Build optional JH7110 PowerVR Mesa** workflow. See

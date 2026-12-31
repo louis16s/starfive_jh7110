@@ -126,6 +126,7 @@ def build_sandbox():
     write(ROOT / "usr/share/zoneinfo/UTC", "TZif\n")
     write(ROOT / "usr/share/X11/xkb/symbols/us", "xkb_symbols\n")
     write(ROOT / "usr/share/X11/xkb/symbols/de", "xkb_symbols\n")
+    write(ROOT / "etc/passwd", "root:x:0:0:root:/root:/bin/bash\n")
     CALLS.unlink(missing_ok=True)
     password_file.unlink(missing_ok=True)
     return password_file
@@ -301,6 +302,7 @@ class MethodTests(unittest.TestCase):
         )
         self.assertIn("account create jh7110\n", self.calls())
         self.assertIn("account-display-name 番鼠大王", self.calls())
+        self.assertEqual(self.ok("GetState")["display_name"], "番鼠大王")
 
     def test_an_account_without_a_display_name_sets_none(self):
         # A repair must not clear a name the administrator already has, so the
@@ -336,7 +338,43 @@ class MethodTests(unittest.TestCase):
         finally:
             del os.environ["ACCOUNT_FAIL"]
         self.assertEqual(error, "the account could not be created")
-        self.assertFalse(self.state_file.exists())
+        self.assertFalse(self.ok("GetState")["user_created"])
+        self.assertEqual(self.ok("GetState")["username"], "")
+        self.ok("CreateUser", {"username": "bob", "password": "longenough"})
+
+    def test_power_loss_after_useradd_requires_same_login_and_successful_repair(self):
+        first = {"username": "alice", "password": "longenough"}
+        self.ok("SetHostname", {"hostname": "jh7110-test"})
+
+        def stop_after_useradd(*args):
+            with (ROOT / "etc/passwd").open("a") as entries:
+                entries.write("alice:x:1000:1000:Alice:/home/alice:/bin/bash\n")
+            raise SystemExit(1)
+
+        with patch.object(self.backend, "_account_create", side_effect=stop_after_useradd):
+            with self.assertRaises(SystemExit):
+                self.call("CreateUser", first)
+        self.backend = self.backend_module.Backend()
+        self.assertEqual(self.ok("GetState")["username"], "alice")
+        self.assertFalse(self.ok("GetState")["user_created"])
+        self.assertNotIn(first["password"], self.state_file.read_text())
+        self.refused("FinalizeSetup")
+        self.refused("CreateUser", dict(first, username="bob"))
+        self.ok("CreateUser", first)
+        self.ok("FinalizeSetup")
+        self.assertTrue(self.done_file.exists())
+
+    def test_region_failure_then_restart_can_only_repair_the_first_account(self):
+        first = {"username": "alice", "password": "longenough"}
+        self.ok("CreateUser", first)
+        self.refused("SetTimezone", {"timezone": "Asia/Shangha"})
+        self.backend = self.backend_module.Backend()
+        self.refused("CreateUser", dict(first, username="bob"))
+        self.assertNotIn("account create bob", self.calls())
+        self.assertEqual(self.ok("GetState")["username"], "alice")
+        self.ok("CreateUser", first)
+        self.ok("SetTimezone", {"timezone": "Asia/Shanghai"})
+        self.assertEqual(self.calls().count("account create alice"), 2)
 
     def test_set_user_password_needs_the_account_to_exist(self):
         self.assertIn("no account", self.refused("SetUserPassword", {"username": "jh7110", "password": "longenough"}))

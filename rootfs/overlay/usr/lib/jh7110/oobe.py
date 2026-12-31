@@ -4,6 +4,7 @@ The desktop and the host tests share network discovery, hardware checks,
 validation and the sequence of backend operations. The view stays in the
 jh7110-oobe executable and is also exercised under Xvfb.
 """
+from functools import lru_cache
 import ipaddress
 import inspect
 import json
@@ -451,7 +452,7 @@ def available_timezones(zoneinfo="/usr/share/zoneinfo"):
             if name in ZONEINFO_FILES or not re.match(r"^[A-Za-z]", name):
                 continue
             path = os.path.join(root, name)
-            if os.path.islink(path) or os.path.isfile(path):
+            if os.path.isfile(path):
                 zones.append(os.path.relpath(path, zoneinfo))
     return sorted(zones) or list(COMMON_TIMEZONES)
 
@@ -462,14 +463,20 @@ def available_keymaps(symbols="/usr/share/X11/xkb/symbols"):
     if not os.path.isdir(symbols):
         return ["us", "cn", "de", "fr", "gb", "jp", "es", "ru"]
     for name in os.listdir(symbols):
-        if name.startswith(".") or not re.match(r"^[a-z][a-z0-9_]*$", name):
+        if not re.fullmatch(r"[a-z][a-z0-9_-]*", name):
             continue
-        # A layout is a plain file or a directory of variants; the short
-        # metadata files xkb ships are not layouts.
+        # Only offer symbol files, never subdirectories or XKB metadata.
         if name in ("compose", "keypad", "pc", "srvr_ctrl"):
             continue
-        names.append(name)
+        if os.path.isfile(os.path.join(symbols, name)):
+            names.append(name)
     return sorted(names)
+
+
+@lru_cache(maxsize=1)
+def region_choices():
+    """Share one scan of the installed data between the page and its checks."""
+    return tuple(available_timezones()), tuple(available_keymaps())
 
 
 def locale_label(locale):
@@ -774,19 +781,31 @@ class SetupSession:
     access.
     """
 
-    def __init__(self, backend, board=None):
+    def __init__(self, backend, board=None, state=None):
         self.backend = backend
         self.board = board or backend.get_board()
-        self.hostname = self.board.get("default_hostname") or ""
-        self.username = self.board.get("default_user") or ""
-        self.display_name = ""
-        self.timezone = self.board.get("timezone") or "UTC"
-        self.locale = self.board.get("locale") or "en_US.UTF-8"
-        self.keymap = "us"
-        self.ssh_enabled = True
+        state = state or {}
+        self.hostname = state.get("hostname") or self.board.get("default_hostname") or ""
+        self.created_username = state.get("username", "")
+        self.username = self.created_username or self.board.get("default_user") or ""
+        self.display_name = state.get("display_name", "") if self.created_username else ""
+        self.timezone = state.get("timezone") or self.board.get("timezone") or "UTC"
+        self.locale = state.get("locale") or self.board.get("locale") or "en_US.UTF-8"
+        self.keymap = state.get("keymap") or "us"
+        self.ssh_enabled = state.get("ssh_enabled", True)
         self.network_configured = False
         self.hardware = {}
         self.applied = []
+
+    def region_problem(self):
+        zones, layouts = region_choices()
+        if self.timezone not in zones:
+            return "请选择有效的时区，例如 Asia/Shanghai"
+        if self.keymap and self.keymap not in layouts:
+            return "请选择有效的键盘布局，例如 us 或 cn"
+        if self.locale not in dict(locale_choices(self.board.get("supported_locales"))):
+            return "请选择设备支持的语言和区域"
+        return None
 
     def apply_hostname(self):
         result = self.backend.set_hostname(self.hostname)
@@ -798,8 +817,19 @@ class SetupSession:
             result = self.backend.create_user(
                 self.username, password, display_name=self.display_name
             )
+        except BackendError:
+            # The tool or socket may have failed after useradd. Recover the
+            # login before the user navigates back to the account page.
+            try:
+                self.created_username = self.backend.get_state().get("username") or self.created_username
+            except BackendError:
+                pass
+            if self.created_username:
+                self.username = self.created_username
+            raise
         finally:
             del password
+        self.created_username = self.username
         self.applied.append("account")
         return result
 
@@ -830,6 +860,11 @@ class SetupSession:
         shows that step again, and everything already applied stays applied -
         every method is idempotent, so the retry is safe.
         """
+        problem = self.region_problem()
+        if problem:
+            return False, "地区设置", problem
+        if self.created_username and self.username != self.created_username:
+            return False, "用户账户", "请使用已经创建的账户 %s" % self.created_username
         steps = (
             ("设备名称", self.apply_hostname, None),
             ("用户账户", self.apply_account, password),

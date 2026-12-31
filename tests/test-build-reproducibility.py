@@ -728,6 +728,75 @@ class ImageIdentifiers(unittest.TestCase):
         self.assertFalse(set(mars) & set(visionfive2),
                          'the two boards would answer to the same PARTUUIDs')
 
+    def assemble_boot(self, board, esp=None, root=None):
+        """Run the image builder's boot steps with an isolated blkid and FAT tree."""
+        _, esp_guid, root_guid, *_ = self.derive(board).split()
+        out = Path(self.temp.name) / board
+        out.mkdir(exist_ok=True)
+        kernel = out / 'kernel/arch/riscv/boot'
+        (kernel / 'dts/starfive').mkdir(parents=True, exist_ok=True)
+        (kernel / 'Image').write_bytes(b'Image')
+        (kernel / 'dts/starfive/test.dtb').write_bytes(b'dtb')
+        (out / 'initrd').write_bytes(b'initial firmware')
+        (out / 'root/etc').mkdir(parents=True, exist_ok=True)
+        result = subprocess.run(['bash', '-euc', r'''
+            die() { echo "$*" >&2; exit 1; }
+            blkid() {
+                [[ "$1 $2 $3 $4 $5" == "-p -s PART_ENTRY_UUID -o value" ]] || exit 1
+                case "${!#}" in
+                    /dev/esp) echo "$ESP_PROBE" ;;
+                    /dev/root) echo "$ROOT_PROBE" ;;
+                    *) exit 1 ;;
+                esac
+            }
+            sleep() { :; }
+            boot_device=/dev/esp root_device=/dev/root
+            boot_mount=$PWD/boot root_mount=$PWD/root
+            kernel_dir=$PWD/kernel kernel_release=6.12.5+ KERNEL_DTB=test.dtb
+            initrds=("$PWD/initrd")
+            source "$BOOT_CONFIG"
+            write_boot_config
+        '''], cwd=out, env=dict(os.environ, BOOT_CONFIG=str(ROOT / 'scripts/lib/boot-config.sh'),
+                                  template=str(ROOT / 'board' / board / 'extlinux.conf.in'),
+                                  esp_guid=esp_guid, root_guid=root_guid,
+                                  ESP_PROBE=esp_guid if esp is None else esp,
+                                  ROOT_PROBE=root_guid if root is None else root),
+                                text=True, capture_output=True)
+        return out, result
+
+    def test_boot_and_root_are_bound_to_their_own_board(self):
+        for board in self.GOLDEN:
+            with self.subTest(board=board):
+                out, result = self.assemble_boot(board, esp=self.derive(board).split()[1].upper())
+                self.assertEqual(result.returncode, 0, result.stderr)
+                _, esp, root, *_ = self.derive(board).split()
+                self.assertEqual((out / 'root/etc/fstab').read_text().splitlines(), [
+                    f'PARTUUID={root} / ext4 defaults,noatime 0 1',
+                    f'PARTUUID={esp} /boot vfat umask=0077 0 2',
+                ])
+                boot = out / 'boot'
+                config = (boot / 'extlinux/extlinux.conf').read_text()
+                self.assertIn(f'root=PARTUUID={root} ', config)
+                self.assertNotIn('@', config)
+                paths = dict(re.findall(r'^\s*(LINUX|INITRD|FDT) /(\S+)', config, re.M))
+                self.assertEqual(paths, {'LINUX': 'vmlinuz-6.12.5+', 'INITRD': 'initrd.img-6.12.5+',
+                                         'FDT': 'dtbs/6.12.5+/test.dtb'})
+                for path in paths.values():
+                    self.assertTrue((boot / path).is_file())
+                self.assertEqual((boot / 'Image').read_bytes(), (boot / paths['LINUX']).read_bytes())
+                self.assertEqual(list(boot.glob('initrd*')), [boot / paths['INITRD']])
+
+    def test_incorrect_or_missing_partition_ids_abort_assembly(self):
+        _, esp, root, *_ = self.derive('visionfive2').split()
+        for mismatch in (dict(esp=esp), dict(root=root), dict(esp=''), dict(root='')):
+            with self.subTest(mismatch=mismatch):
+                out, result = self.assemble_boot('mars', **mismatch)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('PARTUUID', result.stderr)
+                self.assertFalse((out / 'root/etc/fstab').exists())
+                self.assertFalse((out / 'boot/extlinux/extlinux.conf').exists())
+        self.assertIn('write_boot_config', (ROOT / 'scripts/build-image.sh').read_text().splitlines())
+
 
 class ImageNormalisation(unittest.TestCase):
     """The passes that make the finished image a function of the commit.

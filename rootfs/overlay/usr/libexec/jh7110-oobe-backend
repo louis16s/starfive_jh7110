@@ -133,6 +133,7 @@ STATE_DEFAULTS = {
     "language": "",
     "hostname": "",
     "username": "",
+    "display_name": "",
     "user_created": False,
     "timezone": "",
     "locale": "",
@@ -300,6 +301,16 @@ def valid_username(name):
     return bool(re.match(r"^[a-z_][a-z0-9_-]*$", name)) and name != "root"
 
 
+def local_login_exists(name):
+    """Only useradd's local entry can outlive a failed account transaction."""
+    with open(rooted("/etc/passwd"), encoding="utf-8", errors="replace") as entries:
+        for line in entries:
+            fields = line.rstrip("\n").split(":")
+            if len(fields) == 7 and fields[0] == name:
+                return fields[2].isdigit() and int(fields[2]) >= 1000 and fields[6] == "/bin/bash"
+    return False
+
+
 def valid_timezone(name):
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_+-]*(/[A-Za-z0-9][A-Za-z0-9_+-]*)*$", name):
         return False
@@ -390,6 +401,12 @@ class State:
         for key in STATE_DEFAULTS:
             if key in loaded:
                 state[key] = loaded[key]
+        # A power loss between useradd and chpasswd leaves a real account
+        # needing repair. A failed attempt before useradd leaves the name free.
+        if (state["username"] and not state["user_created"]
+                and not local_login_exists(state["username"])):
+            state["username"] = ""
+            state["display_name"] = ""
         state["version"] = STATE_VERSION
         return state
 
@@ -477,13 +494,24 @@ class Backend:
             raise SetupError("that user name cannot be used")
         display_name = require_display_name(params)
         password = require_password(params)
-        try:
-            self._account_create(username, password, display_name)
-        finally:
-            del password
+        # Keep the check, account tool and state update in one critical section.
+        # A retry may repair this login, even after a wizard restart.
         with State() as state:
             current = state.load()
-            current["username"] = username
+            if current["username"] and current["username"] != username:
+                raise SetupError("continue setup with the account already created")
+            if not current["username"]:
+                # Record intent before useradd. FinalizeSetup still requires
+                # user_created, which is set only after the entire tool succeeds.
+                current["username"] = username
+                current["display_name"] = display_name
+                state.save(current)
+            try:
+                self._account_create(username, password, display_name)
+            finally:
+                del password
+            if display_name:
+                current["display_name"] = display_name
             current["user_created"] = True
             state.save(current)
         return {"username": username}
@@ -581,7 +609,7 @@ class Backend:
         keymap = require_text(params, "keymap", "keyboard layout", max_length=64)
         if not re.match(r"^[a-z0-9_-]+$", keymap):
             raise SetupError("that keyboard layout cannot be used")
-        if not os.path.exists(os.path.join(XKB_SYMBOLS_DIR, keymap)):
+        if not os.path.isfile(os.path.join(XKB_SYMBOLS_DIR, keymap)):
             raise SetupError("%s is not a keyboard layout this system knows" % keymap)
         write_atomic(
             KEYBOARD_FILE,

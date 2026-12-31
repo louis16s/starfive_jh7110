@@ -115,6 +115,32 @@ class ReleaseAssets(unittest.TestCase):
                 subprocess.run(["sha256sum", "-c", compressed.name + ".sha256"],
                                cwd=image_dir, check=True, capture_output=True)
 
+    def test_preflight_validates_boards_before_expanding_the_matrix(self):
+        job = self.job("build.yml", "preflight")
+        step = self.step(job, "Validate board and build type")
+        self.assertEqual(step["env"]["BOARD"], "${{ inputs.board }}")
+        for event, board, publish, valid in (
+                ("workflow_call", "", "true", False),
+                ("workflow_call", " ", "false", False),
+                ("workflow_dispatch", "", "false", False),
+                ("workflow_call", "mars", "false", True),
+                ("workflow_call", "all", "true", True),
+                ("workflow_dispatch", "visionfive2", "false", True),
+                ("pull_request", "", "", True),
+                ("pull_request", "", "false", False),
+                ("pull_request", "unknown", "false", False)):
+            with self.subTest(event=event, board=board, publish=publish):
+                result = subprocess.run(
+                    ["bash", "-ec", step["run"]], text=True, capture_output=True,
+                    env=dict(PATH=os.environ["PATH"], GITHUB_EVENT_NAME=event,
+                             BOARD=board, BUILD_TYPE="release", PUBLISH=publish))
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                if valid:
+                    self.assertIn(f"building board={board or 'all'} ", result.stdout)
+                else:
+                    self.assertIn("unsupported board", result.stderr)
+        self.assertIn("preflight", self.job("build.yml", "build")["needs"])
+
     def test_build_workflow_assets(self):
         job = self.job("build.yml", "publish")
         for board, staged in (("mars", ["mars"]), ("all", ["mars", "visionfive2"])):

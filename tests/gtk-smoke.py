@@ -98,6 +98,13 @@ assert not wizard.confirm_entry.get_visibility()
 assert wizard.session.display_name == wizard.session.username
 for step in ("region", "ssh", "updates", "hardware", "confirm"):
     assert wizard.current == step, wizard.current
+    if step == "region":
+        zone = wizard.timezone_combo.get_child()
+        zone.set_text("Asia/Shangha")
+        wizard.on_next(None)
+        assert wizard.current == "region" and "时区" in wizard.status.get_text()
+        zone.set_text(board["timezone"])
+        wizard.set_status("")
     if step == "hardware":
         wizard.hardware_ready({
             "checks": [{"name": "GPU", "detail": "Render node " * 40, "status": "not-verified"},
@@ -120,10 +127,13 @@ wizard.on_back(None)
 assert wizard.next_button.get_label() == "下一步"
 wizard.on_next(None)
 assert wizard.current == "confirm"
+wizard.session.created_username = wizard.session.username
 wizard.session.apply_all = lambda _: (False, "地区设置", "读取配置失败")
 wizard.on_next(None)
 render("retry")
 assert wizard.next_button.get_label() == "重试"
+assert not wizard.username_entry.get_sensitive()
+assert wizard.username_entry.get_text() == wizard.session.created_username
 wizard.session.apply_all = lambda _: (True, "", "")
 wizard.on_next(None)
 render("finish")

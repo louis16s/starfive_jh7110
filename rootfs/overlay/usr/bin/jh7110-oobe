@@ -584,14 +584,17 @@ class Wizard:
             return
         board, state = result
         self.board = board
-        self.session = oobe.SetupSession(self.backend, board)
+        self.session = oobe.SetupSession(self.backend, board, state)
         self.subtitle.set_text(board.get("board_name") or "首次启动设置")
         self.welcome_state.set_text("%s  ·  %s" % (
             oobe.locale_label(self.session.locale),
             "北京时间  ·  拼音输入法" if self.session.timezone == "Asia/Shanghai"
             and self.session.locale.startswith("zh_CN") else self.session.timezone))
-        self.welcome_detail.set_text("设备名称 %s，登录账户 %s。稍后可以修改。"
-                                     % (self.session.hostname, self.session.username))
+        if self.session.created_username:
+            self.welcome_detail.set_text("继续设置已创建的账户 %s。" % self.session.username)
+        else:
+            self.welcome_detail.set_text("设备名称 %s，登录账户 %s。稍后可以修改。"
+                                         % (self.session.hostname, self.session.username))
         self.welcome_detail.set_visible(True)
         if state.get("finalized"):
             self.welcome_error.set_text(
@@ -618,10 +621,12 @@ class Wizard:
         self.populate_locales()
         self.hostname_entry.set_text(self.session.hostname)
         self.username_entry.set_text(self.session.username)
+        self.username_entry.set_sensitive(not self.session.created_username)
         self.display_entry.set_text(self.session.display_name)
         self.select_locale(self.session.locale)
         self.select_timezone(self.session.timezone)
         self.select_keymap(self.session.keymap)
+        self.ssh_switch.set_active(self.session.ssh_enabled)
         self.start_hardware_check()
 
     # ----------------------------------------------------------- page: network
@@ -991,8 +996,9 @@ class Wizard:
             0,
         )
 
+        zones, layouts = oobe.region_choices()
         self.timezone_combo = Gtk.ComboBoxText.new_with_entry()
-        for zone in oobe.available_timezones():
+        for zone in zones:
             self.timezone_combo.append_text(zone)
         box.pack_start(
             self.labelled("时区", self.timezone_combo, "可以直接输入，例如 Asia/Shanghai。"),
@@ -1002,7 +1008,7 @@ class Wizard:
         )
 
         self.keymap_combo = Gtk.ComboBoxText.new_with_entry()
-        for keymap in oobe.available_keymaps():
+        for keymap in layouts:
             self.keymap_combo.append_text(keymap)
         box.pack_start(
             self.labelled("键盘布局", self.keymap_combo, "可以直接输入，例如 us、cn、de。"),
@@ -1030,8 +1036,9 @@ class Wizard:
         self.session.locale = self.locale_combo.get_active_id() or "en_US.UTF-8"
         self.session.timezone = self.timezone_combo.get_child().get_text().strip()
         self.session.keymap = self.keymap_combo.get_child().get_text().strip()
-        if not self.session.timezone:
-            self.set_status("请填写时区", "oobe-error")
+        problem = self.session.region_problem()
+        if problem:
+            self.set_status(problem, "oobe-error")
             return False
         return True
 
@@ -1278,6 +1285,10 @@ class Wizard:
 
     def finish_problem(self, title, message):
         self.finish_done = False
+        if self.session.created_username:
+            self.username_entry.set_text(self.session.created_username)
+            self.username_entry.set_sensitive(False)
+            self.welcome_detail.set_text("继续设置已创建的账户 %s。" % self.session.created_username)
         self.finish_label.set_text(title)
         self.finish_detail.set_text("已应用的设置会保留，可以返回修改或重试。")
         self.progress.set_fraction(0.0)

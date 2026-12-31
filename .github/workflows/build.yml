@@ -84,12 +84,17 @@ jobs:
       # having produced nothing.  Fail here instead.
       - name: Validate board and build type
         env:
-          BOARD: ${{ inputs.board || 'all' }}
+          BOARD: ${{ inputs.board }}
           BUILD_TYPE: ${{ inputs.build_type }}
           PREVIEW_ONLY: ${{ inputs.preview_only }}
           PUBLISH: ${{ inputs.publish_release }}
         run: |
           set -Eeuo pipefail
+          # A direct pull request has no inputs. A reusable workflow inherits
+          # its caller's event name, but always has a boolean publish input.
+          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && -z "$BOARD" && -z "${PUBLISH:-}" ]]; then
+            BOARD=all
+          fi
           case "$BOARD" in
             all|visionfive2|mars) ;;
             *)
@@ -291,28 +296,51 @@ jobs:
           fi
           make gpu-package
 
+      # Cache entries are immutable. Look for the newest generation for these
+      # exact inputs first, then accept an older unsuffixed key for migration.
       - name: Restore Debian base
         id: base
         if: env.FAST == '1'
         uses: actions/cache/restore@v5
         with:
           path: cache/${{ steps.keys.outputs.base }}
-          key: ubuntu-24.04-${{ steps.keys.outputs.base }}
+          key: ubuntu-24.04-${{ steps.keys.outputs.base }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ubuntu-24.04-${{ steps.keys.outputs.base }}-run-
+            ubuntu-24.04-${{ steps.keys.outputs.base }}
 
       # Keep this tree for image assembly. The overlay, GPU installation,
       # identity cleanup and login checks always run, including on cache hits.
       - name: Build Debian Trixie rootfs
-        run: sudo make BOARD="$BOARD" CACHE_BASE="$FAST" rootfs
+        id: rootfs
+        env:
+          BASE_DIR: cache/${{ steps.keys.outputs.base }}
+        run: |
+          # prepare_debian_base keeps a validated directory intact and moves
+          # a rejected one aside before creating its replacement.
+          before=
+          if [[ "$FAST" == 1 && -d "$BASE_DIR" && ! -L "$BASE_DIR" ]]; then
+            before=$(ls -di "$BASE_DIR")
+          fi
+          sudo make BOARD="$BOARD" CACHE_BASE="$FAST" rootfs
+          if [[ "$FAST" == 1 ]]; then
+            [[ -d "$BASE_DIR" && ! -L "$BASE_DIR" ]] || exit 1
+            reuse=false
+            if [[ -n "$before" && "$before" == "$(ls -di "$BASE_DIR")" ]]; then
+              reuse=true
+            fi
+            echo "reuse=$reuse" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Check the rootfs can be logged into
         run: ./scripts/verify-rootfs-login.sh "$BOARD"
 
       - name: Save clean Debian base
-        if: env.FAST == '1' && steps.base.outputs.cache-hit != 'true' && (inputs.board != 'all' || matrix.board == 'visionfive2')
+        if: env.FAST == '1' && steps.rootfs.outputs.reuse != 'true' && (inputs.board != 'all' || matrix.board == 'visionfive2')
         uses: actions/cache/save@v5
         with:
           path: cache/${{ steps.keys.outputs.base }}
-          key: ubuntu-24.04-${{ steps.keys.outputs.base }}
+          key: ${{ steps.base.outputs.cache-primary-key }}
 
       - name: Restore board binaries
         id: binaries
@@ -320,18 +348,19 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: cache/${{ steps.keys.outputs.bsp }}
-          key: ubuntu-24.04-${{ steps.keys.outputs.bsp }}
+          key: ubuntu-24.04-${{ steps.keys.outputs.bsp }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ubuntu-24.04-${{ steps.keys.outputs.bsp }}-run-
+            ubuntu-24.04-${{ steps.keys.outputs.bsp }}
 
       - name: Check cached kernel, DTB, OpenSBI and U-Boot
         id: verify
         run: |
-          if [[ "$FAST" == 1 && "$HIT" == true ]] && python3 scripts/build-cache.py restore "$BOARD"; then
+          if [[ "$FAST" == 1 ]] && python3 scripts/build-cache.py restore "$BOARD"; then
             echo 'reuse=true' >> "$GITHUB_OUTPUT"
           else
             echo 'reuse=false' >> "$GITHUB_OUTPUT"
           fi
-        env:
-          HIT: ${{ steps.binaries.outputs.cache-hit }}
 
       - name: Restore compiler cache
         if: env.FAST == '1' && steps.verify.outputs.reuse != 'true'
@@ -360,11 +389,11 @@ jobs:
           fi
 
       - name: Save board binaries
-        if: env.FAST == '1' && steps.binaries.outputs.cache-hit != 'true'
+        if: env.FAST == '1' && steps.verify.outputs.reuse != 'true'
         uses: actions/cache/save@v5
         with:
           path: cache/${{ steps.keys.outputs.bsp }}
-          key: ubuntu-24.04-${{ steps.keys.outputs.bsp }}
+          key: ${{ steps.binaries.outputs.cache-primary-key }}
 
       - name: Install kernel package and generate initrd
         run: sudo make BOARD="$BOARD" install-kernel
