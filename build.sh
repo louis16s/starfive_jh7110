@@ -4,7 +4,7 @@ set -Eeuo pipefail
 usage() {
     cat <<'EOF'
 Usage:
-  ./build.sh BOARD [fast|preview|check|profile|verify-sources|host-check|fetch|kernel|uboot|opensbi|gpu-package|pvr-mesa|rootfs|install-kernel|image|compress|manifest]
+  ./build.sh BOARD [fast|preview|check|profile|verify-sources|host-check|prepare-inputs|fetch|kernel|uboot|opensbi|gpu-package|pvr-mesa|rootfs|install-kernel|image|compress|manifest]
 
 Boards:
   universal    One 8GB image for VisionFive 2 v1.3B and Milk-V Mars (default in make)
@@ -19,6 +19,7 @@ Commands:
   profile         Validate only the board profile and capability matrix
   verify-sources  Resolve every Git source and compare its locked commit
   host-check      Check the Linux build host prerequisites
+  prepare-inputs  Check Wi-Fi firmware sources and cache redistributable files
   fetch           Fetch the exact locked kernel/U-Boot/OpenSBI sources
   kernel          Build the locked BSP kernel (requires the cross toolchain)
   uboot           Build the board-selected U-Boot (requires the cross toolchain)

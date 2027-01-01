@@ -43,6 +43,9 @@ def verify(folder, release, image_format, *, root=Path("."), extracted=None):
     if release:
         expected.update(build_type="release", image_format="xz", xz_preset="9e",
                         repository_patch_sha256="none")
+    # A Mac receives only the artifacts in root. Always use the independent
+    # source lock from the checkout containing this verifier.
+    expected["source_lock_sha256"] = sha256(Path(__file__).resolve().parents[1] / "sources.lock")
     if os.environ.get("GITHUB_SHA"):
         expected["repository_commit"] = os.environ["GITHUB_SHA"]
     for key, value in expected.items():

@@ -1,0 +1,114 @@
+{
+  "linux_firmware": "9a2a3333228a853a6e1f0fbb4ce0176335c337df",
+  "starfive_buildroot": "70e7c10de57195237ee4ae95f3c87637a39429b0",
+  "groups": {
+    "notices": {
+      "source": "linux-firmware",
+      "directory": "LICENSES",
+      "targets": [
+        "usr/share/doc/jh7110-wireless"
+      ],
+      "files": {
+        "LICENCE.iwlwifi-firmware": [2046, "16d5040c7cf851fc693b7542e20870935b99802533ea1bfd231c377a2305e5c5"],
+        "LICENSE.aic": [1095, "32abfdc0476b2ddb9942d01b0fbe798a581d4618c88931d50d8e0e8ab142f513"]
+      }
+    },
+    "intel": {
+      "source": "linux-firmware",
+      "directory": "intel/iwlwifi",
+      "targets": [
+        "usr/lib/firmware"
+      ],
+      "files": {
+        "iwlwifi-bz-b0-hr-b0-93.ucode": [1563992, "e221347246db6e0d68e46fe0b4bfd4e088766c5ced39a6b4105624f3a10af8bc"],
+        "iwlwifi-bz-b0-hr-b0.pnvm": [1788, "9c6bfcd07d6e15711eb8e5e7aba83018999c2d65079fe38997641001c0a46eeb"]
+      }
+    },
+    "sdio-u02": {
+      "source": "linux-firmware",
+      "directory": "aic/aic8800d80",
+      "targets": [
+        "usr/lib/firmware/aic8800_sdio"
+      ],
+      "files": {
+        "aic_userconfig_8800d80.txt": [5018, "4dace88ec62c6c6565a84e22c899c61d639f3401fa365e379ce53782d74fdfcc"],
+        "fmacfw_8800d80_u02.bin": [332536, "ea91583a4b0004d8e8e7fb304b49a85df9468ddca42fb52841e37c7bb825de42"],
+        "fw_adid_8800d80_u02.bin": [1708, "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56"],
+        "fw_patch_8800d80_u02.bin": [28468, "be3d13e5cf1adb18a57dc829da34f6bf9450ace5c92b8d9baa39f55ba310318f"],
+        "fw_patch_table_8800d80_u02.bin": [23272, "6fb9284b3d1d6ba88e1495adce7c2da02c0cc8cd0df83a6ca23c2f8a5f0d8a45"]
+      }
+    },
+    "eswin": {
+      "source": "starfive",
+      "directory": "ECR6600U-usb-wifi",
+      "targets": [
+        "usr/lib/firmware"
+      ],
+      "usb_ids": [
+        "3452:6600"
+      ],
+      "files": {
+        "ECR6600U_transport.bin": [147084, "8589fc9147450a807ca2c3843a3a181af9f238f5a95db48bc6cd9adcf9debe96"]
+      }
+    },
+    "aic8800": {
+      "source": "starfive",
+      "directory": "aic8800-usb-wifi/aic8800",
+      "targets": [
+        "usr/lib/firmware/aic8800"
+      ],
+      "usb_ids": [
+        "a69c:8800",
+        "a69c:8801"
+      ],
+      "files": {
+        "aic_userconfig.txt": [415, "2940418e3a83d0b718618213572bcd77d54b561d83da7057d40274139321952b"],
+        "fmacfw.bin": [277256, "4f12f8661f10b5e73265b88cbee51407a557e6f4b1c527328053f30d4e231ab8"],
+        "fw_adid.bin": [1204, "1a54cd5f56552b1df20ae20377194ea1e0b1c6e65df8873c3d6a5ab0f4760828"],
+        "fw_adid_u03.bin": [1208, "6c7cc9d899d2a4e5b91b0f009aa6679498131adc27d220b96ec162536370a190"],
+        "fw_patch.bin": [56516, "b2aed2bd05b164c69083bd8d7948e24179abc9d13645d505ad6461a43c484501"],
+        "fw_patch_table.bin": [1232, "ccd6aed4e6dcbba9846a6c3f3a8a9a02241b03e347c699e1000564892dc75413"],
+        "fw_patch_table_u03.bin": [1320, "6928628d954a18ad84f2c02199d1f8d3ba38edd5a1e49d04e41822a8bdfa3d33"],
+        "fw_patch_u03.bin": [62448, "ea5fe83e099ff783193dcd6891fee4a4a97d15cf1a486341783bde8f85bcd3cb"]
+      }
+    },
+    "aic8800dc": {
+      "source": "starfive",
+      "directory": "aic8800-usb-wifi/aic8800DC",
+      "targets": [
+        "usr/lib/firmware/aic8800",
+        "usr/lib/firmware/aic8800DC"
+      ],
+      "usb_ids": [
+        "a69c:88dc"
+      ],
+      "files": {
+        "aic_userconfig_8800dc.txt": [1157, "649f8a59d89bbd889244a386d32169697f14c2189caa6f942e5e5070275f4c09"],
+        "fmacfw_patch_8800dc.bin": [9712, "d665cf4d4578c7e8469f6e9db0add1a2929d9c3ba9c8908e75bd9041196b4490"],
+        "fmacfw_patch_8800dc_u02.bin": [19348, "b693f5fa4b22da5b1509120455b035bdb67807de73e78a5fcce0f4984536767a"],
+        "fmacfw_patch_tbl_8800dc_u02.bin": [344, "1daffd0d44c19081e4006f5886a90b280ecfb909a0ad9a7edeed1f234a682d8f"],
+        "fw_patch_8800dc.bin": [2200, "a8f05a6d83e7678de630293cd78dc46ff5d8b0c81808dc0309a16e07b251d983"],
+        "fw_patch_8800dc_u02.bin": [7696, "c160435a2810b2da2cf4af9cb342e5b3a3932a53b704d3cd2353072475a9f7f2"],
+        "fw_patch_table_8800dc.bin": [456, "e26272ee2fc12d1b75fadf14174d678d16556116203c14e2e3d5fa134495573e"],
+        "fw_patch_table_8800dc_u02.bin": [496, "9826b99b572897493f044032d730f929f1794b124829bec75205106528176c64"]
+      }
+    },
+    "sdio-h": {
+      "source": "starfive",
+      "directory": "aic8800-sdio-wifi/aic8800D80",
+      "targets": [
+        "usr/lib/firmware/aic8800_sdio-starfive"
+      ],
+      "files": {
+        "aic_powerlimit_8800d80.txt": [3303, "00c6e0a326ba67d7dc2fb28079e5f8e53aa2e4abe59603e5fb2b43db503e2324"],
+        "aic_userconfig_8800d80.txt": [2724, "56c039d10af63c888b18890f508968a143f034de279fd2c4ec7ee65133e3dbdb"],
+        "fmacfw_8800d80_h_u02.bin": [327368, "19c6d662a8bfe1dd6a7d577d489065e3ae535732f08aef5647f0082830635b5d"],
+        "fmacfw_8800d80_u02.bin": [327440, "eca42fbbc756d18b94c63774e2be13a0aafa6112b8b0726d1954b54231dca431"],
+        "fw_adid_8800d80_u02.bin": [1708, "a526cbd02fcdc495f049f3ad6b5933cb08cd984b16790c716a060d582fee1a56"],
+        "fw_patch_8800d80_u02.bin": [30944, "0cd045e94e225d7dfe2e14c0bd5045db76e68b2c7a41278885ca75c1908da4eb"],
+        "fw_patch_8800d80_u02_ext0.bin": [13296, "73e86a5d8a4a79463763f35de708102e67125e2a83d2d2a356faab5dcacc786a"],
+        "fw_patch_table_8800d80_u02.bin": [1264, "788422a697a5ae3b9eb4fdca85c40ba20ea7da2bcdc78cd20690aa0c6eb3cda2"]
+      }
+    }
+  }
+}

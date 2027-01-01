@@ -612,6 +612,17 @@ class NetworkTests(Sandbox):
         oobe.run_command = fake
         self.addCleanup(setattr, oobe, "run_command", self.original)
 
+    def test_usb_status_is_read_only_and_falls_back_if_missing(self):
+        for value, wired, expected in (("pending", False, "U 盘"), ("pending", True, "联网后"),
+                                       ("installed", False, "重新插拔"), ("unsupported", False, "尚无"),
+                                       ("conflict", False, "已保留"), ("manual", True, "已关闭")):
+            self.answers.append((0, value + "\n", ""))
+            self.assertIn(expected, oobe.wifi_firmware_hint(wired))
+            self.assertEqual(self.calls[-1], (["/usr/bin/jh7110-wifi-firmware", "--status"], None))
+        for result in ((127, "", "missing"), (0, "absent", ""), (0, "unsupported-new-state", "")):
+            self.answers.append(result)
+            self.assertEqual(oobe.wifi_firmware_hint(False), "")
+
     def test_the_password_never_enters_the_command_line(self):
         argv = oobe.wifi_connect_command("My Net", True)
         self.assertIn("--ask", argv)
@@ -1285,6 +1296,8 @@ class WizardTests(Sandbox):
         self.addCleanup(setattr, oobe, "hardware_report", self.original_hardware)
         self.addCleanup(setattr, oobe, "local_ipv4", oobe.local_ipv4)
         oobe.local_ipv4 = lambda: []
+        self.addCleanup(setattr, oobe, "wifi_firmware_hint", oobe.wifi_firmware_hint)
+        oobe.wifi_firmware_hint = lambda wired: ""
         self.original_network_devices = oobe.network_devices
         self.original_wifi_networks = oobe.wifi_networks
         self.original_wifi_connect = oobe.wifi_connect
@@ -1409,10 +1422,10 @@ class WizardTests(Sandbox):
         wizard.refresh_network()
         self.assertEqual(len(queued), 1)
         self.assertFalse(wizard.refresh_button.get_sensitive())
-        queued.pop()(([], True, [], []), None)
+        queued.pop()(([], True, [], [], "等待固件"), None)
         self.assertTrue(wizard.session.network_configured)
         wizard.refresh_network()
-        queued.pop()((["wlan0"], False, [], []), None)
+        queued.pop()((["wlan0"], False, [], [], ""), None)
         self.assertFalse(wizard.session.network_configured)
         self.assertNotIn("没有检测到无线网卡", wizard.network_hint.get_text())
 
@@ -1732,6 +1745,16 @@ class WizardTests(Sandbox):
         wizard.network_list.emit("row-activated", row)
         self.settle()
         self.assertEqual(called, [])
+
+    def test_firmware_hint_tracks_unbound_usb_until_network_manager_sees_it(self):
+        oobe.wifi_firmware_hint = lambda wired: "请重新插拔网卡"
+        wizard = self.wizard()
+        self.advance(wizard)
+        self.assertEqual(wizard.network_hint.get_text(), "请重新插拔网卡")
+        oobe.network_devices = lambda: (["wlan0"], False)
+        wizard.refresh_network()
+        self.settle()
+        self.assertNotIn("重新插拔", wizard.network_hint.get_text())
 
     def test_a_machine_with_no_wireless_adapter_says_so(self):
         wizard = self.wizard()

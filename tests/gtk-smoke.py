@@ -25,6 +25,7 @@ module.oobe.clear_attempts = lambda: None
 module.log = lambda message: None
 module.Wizard.start_hardware_check = lambda self: None
 module.oobe.network_devices = lambda: ([], True)
+module.oobe.wifi_firmware_hint = lambda wired: module.oobe.usb_firmware_message("pending", wired)
 module.oobe.wifi_networks = lambda: []
 module.oobe.local_ipv4 = lambda: ["192.168.1.36"]
 board_id = os.environ.get("BOARD", "visionfive2")
@@ -82,6 +83,8 @@ for step in ("network", "hostname", "user"):
     wizard.on_next(None)
     assert wizard.current == step
     render(step)
+    if step == "network":
+        assert "重新插拔" in wizard.network_hint.get_text()
 assert not wizard.user_error.get_visible()
 wizard.password_entry.set_text("example-input")
 wizard.password_entry.emit("activate")

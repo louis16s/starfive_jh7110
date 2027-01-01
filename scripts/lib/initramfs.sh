@@ -52,8 +52,8 @@ verify_initramfs() {
             [[ -s "$root/usr/lib/modules/$release/kernel/drivers/net/wireless/intel/iwlwifi/$file.ko" ]] \
                 || die "missing runtime Wi-Fi module: $file.ko"
         done
-        if grep -Eq '/(iwlwifi|iwldvm|iwlmvm)\.ko(\..*)?$' <<<"$entries"; then
-            die "Intel PCIe Wi-Fi modules must load after mounting root"
+        if grep -Eq '/(iwlwifi|iwldvm|iwlmvm|aic8800[^/]*|aic_load_fw|aic_btusb|wlan_ecr6600u_usb)\.ko(\..*)?$' <<<"$entries"; then
+            die "Wi-Fi modules must load after mounting root"
         fi
     fi
     for file in "${firmware[@]}"; do

@@ -197,3 +197,22 @@ hardware_documents:
   uboot_mars_board_doc:
     url: https://source.denx.de/u-boot/u-boot/-/blob/master/doc/board/starfive/milk-v_mars.rst
     role: upstream-bootloader-evidence
+
+# Only the linux-firmware groups and their notices may enter the image.
+wireless:
+  linux_firmware_commit: 9a2a3333228a853a6e1f0fbb4ce0176335c337df
+  manifest_sha256: ad27be8338929c6ca51508496f088c271752ad662cee52b107788cc8c133ac65
+
+image_tests:
+  uboot:
+    path: pool/main/u/u-boot/u-boot-qemu_2025.01-3+deb13u1_all.deb
+    sha256: a3751b5d36a411457b2e7a2834cdce0e5d40493e6588a65d51c5603740a0c71c
+  display:
+    path: pool/main/x/xserver-xorg-video-dummy/xserver-xorg-video-dummy_0.4.0-1+b2_riscv64.deb
+    sha256: 99c7fcfaf44d945071fe271359ec646bb8c7b66d990ce05a32c0607ac0beb3d7
+
+# Small files used by preflight, fetched from the same BSP commit as Kbuild.
+kernel_preflight:
+  arch/riscv/configs/starfive_visionfive2_defconfig: 0463cceffea34cce797ba0180b1a3576b9952d69c273e7b0d0b8aa2b2880fea6
+  drivers/net/wireless/eswin/fullmac/ecrnx_main.c: a23e969ac58c9a01b0cd464f56a8377e73ff9b201e9bf2fddec945957e2374d1
+  drivers/gpu/drm/img/img-rogue/services/server/env/linux/pvr_platform_drv.c: 9baaf622f10e9303ac5d7036096c654546f0223ea853e65bfe34e472d6071b55

@@ -1,0 +1,5 @@
+#!/bin/sh
+# Retry after Ethernet becomes available. Never block NetworkManager on a download.
+case "${2:-}" in
+    up|connectivity-change) systemctl --no-block start jh7110-wifi-firmware.service ;;
+esac

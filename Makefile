@@ -43,9 +43,15 @@ test:
 	python3 tests/test-board-info.py
 	python3 tests/test-release-assets.py
 	python3 tests/test-shipped-python.py
+	python3 tests/test-image-inputs.py
+	python3 tests/test-image-checks.py
 	python3 tests/test-documented-commands.py
 	python3 tests/test-homeassistant.py
 	python3 tests/test-console-and-ssh.py
+
+.PHONY: prepare-inputs
+prepare-inputs:
+	python3 scripts/image_inputs.py prepare
 
 profile:
 	./scripts/validate-profile.sh "$(BOARD)"

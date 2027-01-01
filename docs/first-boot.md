@@ -80,6 +80,8 @@ HDMI 显示走 DRM/KMS，不依赖它。
 网络不是启动依赖。没有网线、没有 Wi-Fi 也能开机、也能完成设置（网络页可以跳过）。
 `NetworkManager-wait-online` 不在启动路径上。
 
+部分 USB 无线网卡需要在设备上补装厂商固件。插入网卡，接通网线，安装完成后重新插拔网卡。没有可用的有线网络时先跳过网络页，登录后按[离线安装说明](troubleshooting.md#离线安装)用 U 盘补装。
+
 ## 与其他单元的先后关系
 
 - `jh7110-prepare.service` 排在 `local-fs.target` 和 `systemd-logind.service` 之后，

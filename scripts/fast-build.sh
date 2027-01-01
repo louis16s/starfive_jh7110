@@ -16,6 +16,8 @@ esac
 make host-check profile
 OFFLINE=1 make verify-sources
 make test
+bash scripts/check-debian-inputs.sh
+make prepare-inputs
 sudo -v
 mkdir -p build cache
 output=$(mktemp -d build/fast-XXXXXXXX)

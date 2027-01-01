@@ -1,0 +1,10 @@
+[Unit]
+Description=Verify the JH7110 image in a disposable guest
+After=local-fs.target ssh.service nftables.service jh7110-pvr.service jh7110-prepare.service NetworkManager.service serial-getty@ttyS0.service zramswap.service
+
+[Service]
+Type=simple
+ExecStart=/bin/bash /run/ci/guest.sh
+TimeoutStartSec=650
+StandardOutput=journal+console
+StandardError=journal+console

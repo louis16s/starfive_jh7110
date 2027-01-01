@@ -1,0 +1,4 @@
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="3452", ATTR{idProduct}=="6600", TAG+="systemd", ENV{SYSTEMD_WANTS}+="jh7110-wifi-firmware.service"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="a69c", ATTR{idProduct}=="8800", TAG+="systemd", ENV{SYSTEMD_WANTS}+="jh7110-wifi-firmware.service"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="a69c", ATTR{idProduct}=="8801", TAG+="systemd", ENV{SYSTEMD_WANTS}+="jh7110-wifi-firmware.service"
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="a69c", ATTR{idProduct}=="88dc", TAG+="systemd", ENV{SYSTEMD_WANTS}+="jh7110-wifi-firmware.service"

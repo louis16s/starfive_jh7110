@@ -198,6 +198,42 @@ nmcli device wifi list
 
 Wi-Fi 从向导里连时，用的是 `nmcli --ask`，密码不经过命令行参数。
 
+## 无线网卡固件
+
+首次设置的网络页会提示是否缺固件。登录后用 `jh7110-wifi-firmware --status` 查看 USB 固件状态，用 `lsusb` 核对 USB ID。相同的商品名可能对应不同芯片，USB 和 SDIO 固件不能互换。
+
+| 接口或 ID | 固件 | 获取方式 |
+| --- | --- | --- |
+| Intel PCIe | Debian `firmware-iwlwifi` 及额外的 `bz-b0-hr-b0-93.ucode` 与配套 PNVM | 随镜像提供 |
+| AIC8800D80 SDIO 普通 U02 | `aic8800_sdio/` | 随镜像提供 |
+| `3452:6600` | ESWIN ECR6600U | 设备联网后按需安装 |
+| `a69c:8800`、`a69c:8801` | AIC8800 USB | 设备联网后按需安装 |
+| `a69c:88dc` | AIC8800DC USB，包括 Wi-Fi 和蓝牙驱动读取的两个目录 | 设备联网后按需安装 |
+| AIC8800D80 SDIO H/U02 | StarFive 的独立完整套件 | 确认硬件版本后手动选择 |
+
+插入支持的 USB 网卡并接通网线，系统会在后台检查缺失文件。也可手动重试并查看日志。
+
+~~~sh
+sudo jh7110-wifi-firmware --auto
+jh7110-wifi-firmware --check
+journalctl -b -u jh7110-wifi-firmware.service --no-pager
+sudo dmesg | grep -Ei 'iwlwifi|aic8800|aic_load_fw|ecr6600|firmware'
+~~~
+
+安装后重新插拔 USB 网卡或重启，用 `nmcli device wifi list` 检查扫描结果。`--check` 校验内置文件、当前识别的 USB 型号和已选用的 SDIO 套件。校验通过仍需确认设备实际加载了驱动。已有文件与清单不一致时安装器会停止，请先检查日志中列出的文件。执行 `sudo touch /etc/jh7110/disable-wifi-download` 可关闭后续自动下载，手动命令仍可用。
+
+### 离线安装
+
+用另一台电脑下载[固定版本的 StarFive Buildroot 源码包](https://codeload.github.com/starfive-tech/buildroot/tar.gz/70e7c10de57195237ee4ae95f3c87637a39429b0)，无需解压。把文件复制到 U 盘，在板上打开文件所在目录的终端。下面假设文件已命名为 `buildroot.tar.gz`。
+
+~~~sh
+sudo jh7110-wifi-firmware --auto --offline ./buildroot.tar.gz
+~~~
+
+网卡还没插入时把 `--auto` 换成 `--usb-all` 可预装表中的 USB 套件。只有确认使用 **SDIO H/U02** 时才用 `--sdio-h`，然后重启。此模式切换 `aic8800D80_bsp` 的固件目录，保留原来的普通 U02 套件。省略 `--offline` 和文件名即可使用在线模式。每个文件都会按清单核对长度和 SHA-256。
+
+`a69c:8d80`、`a69c:8d81` 和 `a69c:88dd` 还没有核实匹配的 USB 固件。Intel 驱动会依次尝试兼容的固件版本，判断结果应看最终加载的版本和网卡状态。请勿把其他芯片、接口或版本的固件改名代用。
+
 ## 想让向导重新跑一遍
 
 ~~~sh

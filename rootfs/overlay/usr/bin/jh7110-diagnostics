@@ -161,16 +161,19 @@ run mounts cat /proc/mounts
 run block-devices lsblk -o NAME,SIZE,FSTYPE,MOUNTPOINTS
 run network-interfaces ip address show
 run network-connections nmcli --terse connection show
+if [[ -z "$ROOT" ]]; then
+    run wifi-firmware /usr/bin/jh7110-wifi-firmware --check
+fi
 run failed-units systemctl --failed --no-pager
 run journal-boot journalctl -b --no-pager -o short-precise
 run journal-setup journalctl -b --no-pager -u jh7110-prepare -u jh7110-oobe-backend \
-    -u jh7110-console-setup -u lightdm -u jh7110-pvr
+    -u jh7110-console-setup -u lightdm -u jh7110-pvr -u jh7110-wifi-firmware
 run dmesg dmesg
 run kernel-modules lsmod
 
 for unit in jh7110-prepare.service jh7110-oobe-backend.service \
     jh7110-oobe-backend.socket jh7110-console-setup.service jh7110-pvr.service \
-    lightdm.service; do
+    jh7110-wifi-firmware.service lightdm.service; do
     run "unit-${unit}" systemctl status --no-pager --full "$unit"
 done
 

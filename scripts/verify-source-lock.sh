@@ -9,6 +9,8 @@ readonly COMMON_CONFIG="$PROJECT_ROOT/configs/common.conf"
 [[ -f "$LOCK_FILE" ]] || { echo "missing $LOCK_FILE" >&2; exit 1; }
 [[ -f "$COMMON_CONFIG" ]] || { echo "missing $COMMON_CONFIG" >&2; exit 1; }
 
+python3 "$PROJECT_ROOT/scripts/image_inputs.py" validate
+
 python3 - "$LOCK_FILE" "$COMMON_CONFIG" <<'PY'
 import os
 import re

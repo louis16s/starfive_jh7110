@@ -120,7 +120,7 @@ class Initramfs(unittest.TestCase):
         self.assertIn("e2fsck", self.run_check().stderr)
 
     def test_delayed_wifi_requires_runtime_modules_on_both_boards(self):
-        for board in ("mars", "visionfive2"):
+        for board in ("mars", "visionfive2", "universal"):
             release = "6.12.5-jh7110-" + board
             entries = [entry.replace("6.12.5+", release) for entry in self.entries]
             base = f"usr/lib/modules/{release}/kernel/drivers/net/wireless/intel/iwlwifi/"
@@ -136,8 +136,12 @@ class Initramfs(unittest.TestCase):
                 path.write_bytes(b"module")
             result = self.run_check(entries, release=release)
             self.assertEqual(result.returncode, 0, result.stderr)
-            bad = self.run_check(entries + [base + "iwlwifi.ko"], release=release)
-            self.assertIn("after mounting root", bad.stderr)
+            for driver in ("iwlwifi.ko", "dvm/iwldvm.ko.xz", "mvm/iwlmvm.ko.zst",
+                           "aic8800D80_bsp.ko", "aic8800_fdrv.ko", "aic_load_fw.ko",
+                           "aic_btusb.ko", "wlan_ecr6600u_usb.ko.gz"):
+                with self.subTest(board=board, driver=driver):
+                    bad = self.run_check(entries + [base + driver], release=release)
+                    self.assertIn("after mounting root", bad.stderr)
 
 
 class KernelPackage(unittest.TestCase):

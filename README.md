@@ -26,6 +26,10 @@ Linux 请先按[构建说明](docs/build.md)安装依赖。Apple 芯片的 Mac �
 
 在 GitHub Actions 选择 **Build JH7110 Desktop → Run workflow**，分支选 `main`，保留默认的 `release` 和 `fast_build`。每次只构建一份通用镜像，无需选板。仅检查界面时可以勾选 `preview_only`，此时只上传 `jh7110-setup-previews`。仅调整桌面、登录界面或运行时软件源后，缓存命中即可跳过 Debian 引导安装和内核、OpenSBI、U-Boot 编译。每次都会重新配置板型、安装驱动、检查登录所需组件并生成镜像。标签发布和 `publish_release` 始终走完整构建。
 
+只想检查能否构建时，勾选 **`preflight_only`**。它会核对依赖、固件、内核补丁和 8 种选板场景，不编译、不发布。正常构建也先做这些检查。
+
+查看结果时，打开该次运行的 **Summary → 通用镜像验收**。上传前，Actions 会校验压缩镜像、分区和引导文件，在 RISC-V 虚拟机里分别测试两块板的首次启动、扩容、创建账户和 XFCE 登录。失败会拦截上传与发布。日常检查只需看摘要，需要写卡时再下载。[验收范围和复现方法](docs/build.md#image-acceptance)
+
 `./build.sh all fast` 和 `./build.sh universal fast` 都只编译一次。本地每次输出到新的 `build/fast-*/universal/`，镜像和 SHA-256 位于 `image/`。镜像使用 XFCE、LightDM、Firefox ESR 中文版、Fcitx 5 拼音、PipeWire、NetworkManager 和 PowerVR 运行库。HDMI 热插拔、GPU 加速、媒体编解码和实体外设仍需在两块板上分别验收。
 
 历史上 build-36 的根文件系统 `/lib` 链接被内核包解包破坏，缺少运行时 ELF 加载器，
@@ -216,6 +220,12 @@ i2c-tools、GPIO/gpiod 工具、minicom、screen、picocom、ethtool、iproute2�
 ### Chromium
 
 Chromium 当前没有预装。Debian Trixie riscv64 没有可直接使用的官方 Chromium 包，因此项目不会安装来源不明的预编译 deb 或 so。Firefox ESR 是当前默认浏览器；Chromium 作为后续可选集成项，并会单独记录来源和兼容性。
+
+## 无线网卡
+
+通用镜像保留 Debian 的 Intel 和 Realtek 固件，补充 Intel `bz-b0-hr-b0` 的微码与 PNVM，以及 AIC8800D80 SDIO 普通 U02 版的配套文件。具体版本见[无线固件清单](rootfs/overlay/usr/share/jh7110/wireless.json)。
+
+使用 **ESWIN ECR6600U、AIC8800 或 AIC8800DC USB** 网卡时，先插上网卡并接通有线网络。系统按 USB ID 从 StarFive 下载并校验所需文件。首次设置时可以点网络页的刷新按钮查看提示。安装后重新插拔网卡，再用 `jh7110-wifi-firmware --check` 检查。离线也可以完成首次设置，之后[通过 U 盘安装](docs/troubleshooting.md#无线网卡固件)。该页还列出了准确的 USB ID、SDIO H 版操作和暂未覆盖的型号。
 
 ## 中文环境和时区
 
@@ -415,6 +425,8 @@ jh7110-welcome         # 桌面里的板卡说明（应用菜单 → JH7110 板�
 4. Chromium 暂未提供官方 riscv64 Trixie 安装包。
 
 ## 许可证
+
+随镜像补充的无线固件来自 [linux-firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/9a2a3333228a853a6e1f0fbb4ce0176335c337df/WHENCE)，许可文本放在 `/usr/share/doc/jh7110-wireless/`。[StarFive 标注为专有的固件](https://github.com/starfive-tech/buildroot/blob/70e7c10de57195237ee4ae95f3c87637a39429b0/package/starfive/starfive-firmware/starfive-firmware.mk)仅由设备按需获取，公开镜像不包含这些文件。
 
 本工程脚本、配置和文档按仓库中的 LICENSE 发布。Linux、U-Boot、OpenSBI、Debian、Mesa、PVR 和 VPU 组件分别遵循各自上游或厂商许可证。PVR
 再分发授权由项目所有者确认，并在生成包的 SOURCE 文件中留痕；其他

@@ -38,6 +38,7 @@ class ReleaseAssets(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "scripts").mkdir()
         shutil.copy2(REPO / "scripts/verify-universal.py", self.root / "scripts")
+        shutil.copy2(REPO / "sources.lock", self.root)
         self.base = self.root / BASE
         self.manifest = self.base / "build-manifest.txt"
         for name in ASSETS:
@@ -53,7 +54,9 @@ class ReleaseAssets(unittest.TestCase):
         header = ("board=universal\nsupported_boards=visionfive2 mars\nimage_format=xz\n"
                   "target_arch=riscv64\nbuild_type=release\nrepository_commit=test-sha\n"
                   "repository_patch_sha256=none\nxz_preset=9e\nkernel_release=6.12.5-jh7110-universal\n"
-                  f"kernel_dtbs={' '.join(TREES)}\n\nartifacts:\n")
+                  f"kernel_dtbs={' '.join(TREES)}\n"
+                  f"source_lock_sha256={hashlib.sha256((self.root / 'sources.lock').read_bytes()).hexdigest()}\n"
+                  "\nartifacts:\n")
         self.manifest.write_text(header + "".join(
             f"{hashlib.sha256((self.base / name).read_bytes()).hexdigest()}  {BASE / name}\n"
             for name in ASSETS))
@@ -237,6 +240,14 @@ class ReleaseAssets(unittest.TestCase):
                 path.write_bytes(b"unexpected")
                 self.run_step("publish", False)
                 path.unlink()
+
+    def test_source_lock_must_match_checkout(self):
+        lock = self.root / "sources.lock"
+        self.run_step("build", True)
+        lock.write_bytes(b"different inputs")
+        self.run_step("publish", False)
+        lock.unlink()
+        self.run_step("build", False)
 
     def test_recomputed_manifest_cannot_hide_wrong_checksum(self):
         (self.base / (IMAGE + ".sha256")).write_text("0" * 64 + "  wrong.img.xz\n")

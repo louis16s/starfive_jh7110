@@ -66,6 +66,8 @@ shopt -u nullglob
 
 # shellcheck source=lib/bootstrap.sh
 source "$REPO_ROOT/scripts/lib/bootstrap.sh"
+# Even a restored base must receive the current firmware and license notices.
+python3 "$REPO_ROOT/scripts/image_inputs.py" ensure
 prepare_debian_base
 # Check the base on cache hits too, before CI starts compiling the BSP.
 # shellcheck source=lib/initramfs.sh
@@ -98,7 +100,10 @@ chmod 0755 "$rootfs_dir/usr/libexec/jh7110-prepare" \
     "$rootfs_dir/usr/bin/jh7110-diagnostics" \
     "$rootfs_dir/usr/bin/jh7110-welcome" \
     "$rootfs_dir/usr/bin/jh7110-ha" \
-    "$rootfs_dir/usr/local/sbin/jh7110-mirror"
+    "$rootfs_dir/usr/local/sbin/jh7110-mirror" \
+    "$rootfs_dir/usr/bin/jh7110-wifi-firmware" \
+    "$rootfs_dir/etc/NetworkManager/dispatcher.d/80-jh7110-wifi"
+python3 "$REPO_ROOT/scripts/image_inputs.py" install --root "$rootfs_dir"
 # polkit reads its rules as root and requires that nobody else can write them,
 # and the chroot below asserts that; a checkout with a stricter umask would
 # otherwise produce an image that fails its own check.

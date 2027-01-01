@@ -1,0 +1,18 @@
+[Unit]
+Description=Install missing Wi-Fi firmware for detected USB adapters
+After=NetworkManager.service
+ConditionPathExists=!/etc/jh7110/disable-wifi-download
+
+[Service]
+Type=oneshot
+# Skip an offline plug event. NetworkManager queues a retry on link-up.
+ExecCondition=/usr/bin/nm-online --quiet --exit --timeout=2
+ExecStart=/usr/bin/jh7110-wifi-firmware --auto
+TimeoutStartSec=240
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/usr/lib/firmware
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK

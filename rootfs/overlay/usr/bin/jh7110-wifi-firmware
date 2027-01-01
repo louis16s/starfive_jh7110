@@ -1,0 +1,217 @@
+#!/usr/bin/python3 -I
+"""Verify built-in Wi-Fi firmware. Install matching StarFive files locally."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+MANIFEST = Path("/usr/share/jh7110/wireless.json")
+FW_PATH = "usr/lib/firmware"
+H_CONFIG = "etc/modprobe.d/jh7110-aic8800-sdio.conf"
+DISABLED = "etc/jh7110/disable-wifi-download"
+H_OPTIONS = b"options aic8800D80_bsp aic_fw_path=/lib/firmware/aic8800_sdio-starfive\n"
+# These USB chips share driver aliases with supported cards, but their
+# firmware is not interchangeable with the SDIO D80 or USB DC sets.
+UNAVAILABLE = {"a69c:8d80", "a69c:8d81", "a69c:88dd"}
+MAX_ARCHIVE = 32 * 1024 * 1024
+
+
+def detect_usb(devices=Path("/sys/bus/usb/devices")):
+    found = set()
+    for device in devices.glob("*"):
+        try:
+            found.add(":".join((device / key).read_text().strip().lower()
+                               for key in ("idVendor", "idProduct")))
+        except OSError:
+            continue  # Interface entry or unplugged during enumeration.
+    return found
+
+
+def select(groups, usb_ids, all_usb=False, sdio_h=False):
+    return {key: group for key, group in groups.items()
+            if (group.get("usb_ids") and (all_usb or usb_ids.intersection(group["usb_ids"])))
+            or (key == "sdio-h" and sdio_h)}
+
+
+def check_bytes(data, spec, name):
+    size, sha = spec
+    if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
+        raise ValueError(f"wrong size or SHA-256: {name}")
+    return data
+
+
+def records(groups):
+    for group in groups.values():
+        for name, spec in group["files"].items():
+            src = group["directory"] + "/" + name
+            for target in group["targets"]:
+                yield src, spec, Path(target) / name
+
+
+def missing(root, groups):
+    needed = {}
+    for src, spec, dest in records(groups):
+        target = root / dest
+        if target.is_symlink() or target.resolve() != root.resolve() / dest:
+            raise ValueError(f"unexpected symlink: {dest}")
+        if not target.exists():
+            needed[src] = spec
+        elif not target.is_file() or target.stat().st_size != spec[0]:
+            raise ValueError(f"unexpected existing file: {dest}")
+        else:
+            check_bytes(target.read_bytes(), spec, dest)
+    return needed
+
+
+def usb_status(root, groups, devices):
+    """A read-only status for the unprivileged greeter before a driver binds."""
+    selected = select(groups, devices)
+    if not selected:
+        return "unsupported" if devices.intersection(UNAVAILABLE) else "absent"
+    try:
+        if not missing(root, selected):
+            return "installed"
+    except (OSError, ValueError):
+        return "conflict"
+    return "manual" if (root / DISABLED).exists() else "pending"
+
+
+def verify(root, groups):
+    needed = missing(root, groups)
+    if needed:
+        raise ValueError("missing firmware: " + ", ".join(sorted(needed)))
+
+
+def archive_url(rev):
+    return "https://codeload.github.com/starfive-tech/buildroot/tar.gz/" + rev
+
+
+def download(url, dest, limit):
+    subprocess.run(["curl", "-q", "--fail", "--silent", "--show-error", "--location",
+                    "--proto", "=https", "--proto-redir", "=https", "--retry", "2",
+                    "--retry-max-time", "100", "--connect-timeout", "10", "--max-time", "90",
+                    "--max-filesize", str(limit), "--output", str(dest), url], check=True)
+
+
+def read_vendor(path, rev, needed):
+    """Read only pinned data members. Never unpack the source tree or follow links."""
+    if not path.is_file():
+        raise ValueError("expected a regular StarFive archive")
+    if path.stat().st_size > MAX_ARCHIVE:
+        raise ValueError("oversized StarFive archive")
+    prefix = f"buildroot-{rev}/package/starfive/starfive-firmware/"
+    result = {}
+    with tarfile.open(path, mode="r|gz") as source:
+        for member in source:
+            if member.offset_data + member.size > 256 * 1024 * 1024:
+                raise ValueError("oversized StarFive source tree")
+            name = member.name[len(prefix):]
+            if not member.name.startswith(prefix) or name not in needed:
+                continue
+            spec = needed[name]
+            if name in result or not member.isfile() or member.size != spec[0]:
+                raise ValueError(f"invalid archive member: {name}")
+            with source.extractfile(member) as item:
+                result[name] = check_bytes(item.read(spec[0]), spec, name)
+    absent = sorted(needed.keys() - result.keys())
+    if absent:
+        raise ValueError("missing archive members: " + ", ".join(absent))
+    return result
+
+
+def put(path, data):
+    """Publish an already verified file without overwriting local replacements."""
+    path.parent.mkdir(mode=0o755, parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent) as handle:
+        handle.write(data)
+        handle.flush()
+        os.fchmod(handle.fileno(), 0o644)
+        os.fsync(handle.fileno())
+        os.link(handle.name, path)
+
+
+def install(root, groups, data):
+    # Verify every input and every existing destination before writing the first file.
+    needed = missing(root, groups)
+    for name, spec in needed.items():
+        check_bytes(data[name], spec, name)
+    for name, _, dest in records(groups):
+        if name in needed and not (root / dest).exists():
+            put(root / dest, data[name])
+    verify(root, groups)
+
+
+def provision(root, groups, rev, archive=None):
+    needed = missing(root, groups)
+    if not needed:
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        if archive is None:
+            archive = Path(tmp) / "starfive.tar.gz"
+            download(archive_url(rev), archive, MAX_ARCHIVE)
+        install(root, groups, read_vendor(archive, rev, needed))
+    print("Installed StarFive Wi-Fi firmware. Reconnect the USB adapter or reboot.")
+
+
+def main():
+    cli = argparse.ArgumentParser(description=__doc__)
+    mode = cli.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--status", action="store_true", help="read USB firmware state without downloading")
+    mode.add_argument("--check", action="store_true", help="check installed files for detected devices")
+    mode.add_argument("--auto", action="store_true", help="install for detected USB devices only")
+    mode.add_argument("--usb-all", action="store_true", help="preload all supported USB sets")
+    mode.add_argument("--sdio-h", action="store_true", help="select the StarFive SDIO D80 H/U02 set")
+    cli.add_argument("--offline", type=Path, metavar="BUILDROOT.tar.gz", help="use a local archive")
+    args = cli.parse_args()
+    if (args.check or args.status) and args.offline:
+        cli.error("--offline requires an installation mode")
+    pins = json.loads(MANIFEST.read_text())
+    groups = pins["groups"]
+    root = Path("/")
+    config = root / H_CONFIG
+    if args.status:
+        print(usb_status(root, groups, detect_usb()))
+        return
+    if args.check:
+        devices = detect_usb()
+        unknown = devices.intersection(UNAVAILABLE)
+        if unknown:
+            raise ValueError("no verified USB firmware for " + ", ".join(sorted(unknown)))
+        if config.is_symlink() or (config.exists() and config.read_bytes() != H_OPTIONS):
+            raise ValueError(f"unexpected SDIO configuration: {config}")
+        verify(root, {k: g for k, g in groups.items() if g["source"] == "linux-firmware"})
+        selected = select(groups, devices, sdio_h=config.exists())
+        verify(root, selected)
+        print("Bundled firmware and license notices verified.")
+        if selected:
+            print("Device firmware verified:", ", ".join(sorted(selected)))
+        return
+    if os.geteuid():
+        cli.error("installation requires root")
+    lock = os.open("/usr/lib/firmware", os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        selected = select(groups, detect_usb() if args.auto else set(), args.usb_all, args.sdio_h)
+        if not selected:
+            return
+        if args.sdio_h and (config.is_symlink() or (config.exists() and config.read_bytes() != H_OPTIONS)):
+            raise ValueError(f"refusing to replace {config}")
+        provision(root, selected, pins["starfive_buildroot"], args.offline)
+        if args.sdio_h and not config.exists():
+            put(config, H_OPTIONS)
+            print("Reboot to activate the complete SDIO H/U02 set.")
+    finally:
+        os.close(lock)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (OSError, ValueError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+        sys.exit(f"Wi-Fi firmware: {exc}")

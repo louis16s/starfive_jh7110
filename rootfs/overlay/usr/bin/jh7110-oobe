@@ -693,7 +693,8 @@ class Wizard:
         def work():
             devices, wired = oobe.network_devices()
             networks = oobe.wifi_networks() if devices else []
-            return devices, wired, networks, oobe.local_ipv4()
+            hint = "" if devices else oobe.wifi_firmware_hint(wired)
+            return devices, wired, networks, oobe.local_ipv4(), hint
 
         self.in_background(work, self.network_ready)
 
@@ -704,7 +705,7 @@ class Wizard:
         if error:
             self.network_status.set_text("无法读取网络状态：%s" % error)
             return
-        devices, wired, networks, addresses = result
+        devices, wired, networks, addresses, hint = result
         if self.session is not None:
             self.session.network_configured = False
         if wired:
@@ -724,8 +725,7 @@ class Wizard:
 
         if not devices:
             self.network_hint.set_text(
-                "没有检测到无线网卡。可以使用有线网络，也可以进入桌面后"
-                "在右上角的网络图标里继续配置。"
+                hint or "没有检测到无线网卡。可以接入网线，也可以进入桌面后再设置。"
             )
             return
         if not networks:

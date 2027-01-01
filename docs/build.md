@@ -18,7 +18,8 @@ sudo apt-get install arch-test bc binfmt-support bison build-essential ccache \
   gcc-riscv64-linux-gnu libc6-dev-riscv64-cross libpython3-dev python3-setuptools \
   g++-riscv64-linux-gnu libwayland-bin libwayland-dev wayland-protocols meson \
   ninja-build pkg-config python3-mako python3-packaging python3-ply \
-  python3-yaml swig u-boot-tools util-linux xz-utils zstd
+  python3-yaml swig u-boot-tools util-linux xz-utils zstd udev \
+  qemu-system-misc opensbi mtools libarchive-tools
 sudo update-binfmts --enable
 make host-check
 ~~~
@@ -253,14 +254,72 @@ The onboard ports use StarFive DWMAC. The built-in r8169 driver can use
 Realtek firmware from the initrd. Intel PCIe Wi-Fi is unnecessary for a
 local ext4 root. After mounting root, udev uses the PCI aliases to load
 `iwlwifi`, which selects `iwldvm` or `iwlmvm` and the compatible firmware
-from Debian's `firmware-iwlwifi`. The build checks all three modules and
-sample firmware files. Check the exact add-in card and loaded firmware with
+from Debian's `firmware-iwlwifi` or the pinned `bz-b0-hr-b0` additions.
+The build checks the Intel, AIC and ESWIN drivers, aliases and firmware paths. Check the exact add-in card and loaded firmware with
 `dmesg | grep -E 'iwlwifi|r8169'` on the board.
+
+## Image acceptance
+
+On Ubuntu 24.04 run the following checks from the repository root as an
+ordinary user. The first two commands are offline. The third reads signed
+Debian snapshot indices, inspects the packages providing boot, login and
+network files, checks pinned upstream files and exercises the production
+boot menu with small stand-in files. No BSP compilation is needed.
+
+~~~sh
+OFFLINE=1 make verify-sources
+make test
+python3 -B scripts/verify-image.py --preflight
+~~~
+
+Local `make fast` runs the package solver and `make prepare-inputs` before
+the GPU and kernel stages. The latter checks firmware sizes and SHA-256,
+the two BSP patches against their target files, the vendor defconfig,
+and Mesa patch count and source hash. Only the redistributable
+linux-firmware files and their notices are installed in the rootfs.
+The StarFive archive is checked in a temporary directory. The device can
+fetch the files it needs later. See [wireless setup](troubleshooting.md#无线网卡固件).
+
+To repeat the CI acceptance test on the **build runner**, keep the raw
+disk, compressed disk, manifest, packages, boot files, source lock and
+the preflight inputs together. Run the following in the same checkout.
+
+~~~sh
+python3 -B scripts/verify-image.py build/universal
+~~~
+
+The verifier compares the XZ stream byte for byte with the raw disk, checks
+the manifest and source lock, both GPT copies, FAT, ext4, first-boot state,
+firmware and boot artifacts. A QEMU-specific RISC-V U-Boot tests the real
+extlinux menu with both DTB path forms and both manual choices when the
+firmware supplies a missing or wrong name. The board SPL, OpenSBI and FIT
+are inspected separately.
+
+The shipped kernel and initrd must reach an early shell unchanged. Full
+system tests then append a temporary initramfs with a private copy of the
+disk, a loop device, an Xorg dummy driver and test controls. The virtual
+machine has no network and uses the QEMU virt DTB with each board's
+compatible string. The guest checks root expansion to 8 GiB, SSH policy,
+software packages, graphics libraries, first account setup, password
+recovery, LightDM and XFCE login, and persistence across board selection.
+One guest also compares the installed PowerVR files and links with both
+distributed packages, installs the matching kernel headers, verifies their
+RISC-V helper binaries and rebuilds the initramfs. No CI scripts or test
+credentials go into the published disk. The current
+test requires a raw image below 4 GiB and allocates 7 GiB of guest RAM,
+one guest at a time. Verify EEPROM detection, SPI boot, HDMI, actual GPU
+rendering, wireless and Bluetooth on physical boards.
 
 ## CI and releases
 
 **Build JH7110 Desktop** runs checks and GTK previews for both hardware
-profiles, followed by a single image job. Manual dispatch has no board
+profiles. Select `preflight_only` to check online inputs and the boot menu
+without building or publishing. Pull requests touching the build inputs run
+these checks as well. `preview_only` and `publish_release` are incompatible
+with `preflight_only`. Normal builds run the online checks on the image
+runner before compiling. Image acceptance is mandatory before upload.
+Read the Actions job summary for the verified kernel, image size, SHA-256
+and per-board results. Manual dispatch has no board
 selector. Reusable callers can omit `board` or pass `universal` or `all`.
 `build_type` controls artifact naming. A normal run produces
 `jh7110-desktop-universal-release` or `jh7110-desktop-universal-debug`.

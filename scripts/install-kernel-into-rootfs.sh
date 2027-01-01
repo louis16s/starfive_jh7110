@@ -86,6 +86,9 @@ fi
     || die "kernel extraction broke merged-usr or the ELF interpreter"
 printf 'install-kernel: running depmod for %s\n' "$kernel_release"
 depmod -b "$rootfs_dir" "$kernel_release"
+if [[ "$kernel_release" == *-jh7110-* ]]; then
+    python3 "$REPO_ROOT/scripts/image_inputs.py" verify --root "$rootfs_dir" --kernel "$kernel_release"
+fi
 # fstab is generated later, once the GPT exists. Auto-detection inside this
 # chroot silently omits fsck. Persist the setting for updates on the board.
 install -d -m 0755 "$rootfs_dir/boot" "$rootfs_dir/etc/initramfs-tools/conf.d"

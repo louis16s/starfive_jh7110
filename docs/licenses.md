@@ -42,6 +42,23 @@ notices in `/usr/share/doc/firmware-realtek/copyright` and
 in the initrd and Intel firmware loads from the root filesystem. All retain
 their original filenames. No firmware binaries are stored in Git.
 
+The additional Intel `bz-b0-hr-b0` API 93 microcode and PNVM, and the
+AIC8800D80 SDIO U02 firmware and configuration, come from the pinned
+[linux-firmware inventory](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/9a2a3333228a853a6e1f0fbb4ce0176335c337df/WHENCE).
+The [manifest](../rootfs/overlay/usr/share/jh7110/wireless.json) lists the
+upstream paths, installed paths, byte counts and SHA-256 values.
+The image includes the unchanged files with
+[LICENCE.iwlwifi-firmware](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/9a2a3333228a853a6e1f0fbb4ce0176335c337df/LICENSES/LICENCE.iwlwifi-firmware)
+and [LICENSE.aic](https://kernel.googlesource.com/pub/scm/linux/kernel/git/firmware/linux-firmware/+/9a2a3333228a853a6e1f0fbb4ce0176335c337df/LICENSES/LICENSE.aic)
+in `/usr/share/doc/jh7110-wireless/`.
+
+[StarFive Buildroot](https://github.com/starfive-tech/buildroot/blob/70e7c10de57195237ee4ae95f3c87637a39429b0/package/starfive/starfive-firmware/starfive-firmware.mk#L6)
+marks its firmware package proprietary. The GPU authorization above applies
+only to the GPU payload. The ESWIN USB, AIC USB and optional SDIO H firmware
+sets are checked in a temporary directory. The build excludes these sets
+from the public image, firmware cache and release assets. The board can
+retrieve the selected files from the original archive or use a local copy.
+
 ## Other components
 
 Linux, U-Boot, OpenSBI, Mesa, FFmpeg, GStreamer, Debian packages and board

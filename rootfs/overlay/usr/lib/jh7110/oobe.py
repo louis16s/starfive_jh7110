@@ -266,6 +266,26 @@ def network_devices():
     return wireless, wired
 
 
+def wifi_firmware_hint(wired):
+    """Explain a supported USB device that NetworkManager cannot yet see."""
+    status, out, _err = run_command(["/usr/bin/jh7110-wifi-firmware", "--status"], timeout=5)
+    if status:
+        return ""
+    return usb_firmware_message(out.strip(), wired)
+
+
+def usb_firmware_message(state, wired):
+    hints = {
+        "pending": ("检测到 USB 无线网卡。联网后会自动补装固件，稍后请重新插拔网卡并刷新。"
+                    if wired else "USB 无线网卡缺少固件。接入网线后会自动补装，也可以跳过，登录后用 U 盘安装。"),
+        "installed": "USB 无线网卡固件已就绪。请重新插拔网卡，再点刷新。",
+        "unsupported": "这款 USB 无线网卡尚无匹配的固件。可以接入网线或跳过网络设置。",
+        "conflict": "无线网卡固件与预期版本不一致，已保留原文件。请先跳过，登录后检查。",
+        "manual": "无线网卡缺少固件，自动下载已关闭。可以跳过，登录后手动安装。",
+    }
+    return hints.get(state, "")
+
+
 def local_ipv4():
     """Read active LAN addresses without contacting a remote host."""
     status, out, _err = run_command(
