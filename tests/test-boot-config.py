@@ -223,6 +223,36 @@ class BootConfig(unittest.TestCase):
         self.assertIn("growpart_status", script)
         self.assertNotIn("lsblk --help | grep -qw PARTN", read("scripts/build-rootfs.sh"))
 
+    def test_console_setup_requires_a_usable_sudo_member(self):
+        source = read("rootfs/overlay/usr/libexec/jh7110-console-setup")
+        logic = source[source.index("check_login()"):source.index("# The name is written by")]
+        script = """
+            set -Eeuo pipefail
+            SETUP_TTY=9
+            ACCOUNT_TOOL=account
+            SETUP_BACKEND=backend
+            backend() { [[ $1 == --console-pending ]]; }
+            die() { echo "$*" >&2; exit 1; }
+            tty() { echo /dev/ttyS0; }
+            chvt() { echo unexpected-chvt; }
+            getent() { echo "sudo:x:27:$MEMBERS"; }
+            account() { [[ $1 == check && $2 != broken ]]; }
+            passwd() { [[ $1 == -S ]] && echo "$2 $STATUS 2025-01-01 0 99999 7 -1"; }
+        """ + logic
+        for members, status, valid in (("user", "P", True), ("user", "L", False),
+                                       ("user", "NP", False), ("broken", "P", False),
+                                       ("broken,user", "P", True)):
+            with self.subTest(members=members, status=status):
+                result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                        env=dict(PATH=os.environ["PATH"], MEMBERS=members,
+                                                 STATUS=status))
+                self.assertNotIn("unexpected-chvt", result.stdout)
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
+                if valid:
+                    self.assertIn("Account user already exists", result.stdout)
+                else:
+                    self.assertIn("no usable administrator", result.stderr)
+
     def test_recovery_console_setup_is_opt_in(self):
         unit = configparser.ConfigParser(interpolation=None)
         unit.read(ROOT / "rootfs/overlay/etc/systemd/system/jh7110-console-setup.service")
@@ -266,7 +296,7 @@ class BootConfig(unittest.TestCase):
         # One implementation of the account, shared with the graphical setup
         # and usable by hand on a board that cannot start a desktop.
         self.assertIn("ACCOUNT_TOOL=/usr/libexec/jh7110-account", script)
-        self.assertIn('"$ACCOUNT_TOOL" create "$user_name"', script)
+        self.assertIn('"$SETUP_BACKEND" --console-create "$user_name"', script)
         self.assertIn('"$ACCOUNT_TOOL" validate "$name"', script)
         # This path must be able to run on a board whose prepare unit never
         # finished, so it is what completes the machine half.
@@ -502,7 +532,8 @@ class BootConfig(unittest.TestCase):
         # image and a name the board's hosts file has never heard of.
         rootfs = read("scripts/build-rootfs.sh")
         self.assertIn("jh7110_write_hostname_files", rootfs)
-        self.assertIn("DEFAULT_HOSTNAME=$DEFAULT_HOSTNAME", rootfs)
+        self.assertIn('install_board_config "$rootfs_dir"', rootfs)
+        self.assertIn("DEFAULT_HOSTNAME=$DEFAULT_HOSTNAME", read("scripts/lib/board-config.sh"))
         self.assertIn(': > "$rootfs_dir/etc/hosts"', rootfs)
         for board, token in (("mars", "mars"), ("visionfive2", "vf2")):
             self.assertIn(

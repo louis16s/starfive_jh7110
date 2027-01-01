@@ -6,15 +6,6 @@ on:
       - scripts/compress-image.sh
   workflow_dispatch:
     inputs:
-      board:
-        description: Board profile to build
-        required: true
-        default: all
-        type: choice
-        options:
-          - all
-          - visionfive2
-          - mars
       build_type:
         # Naming only: it selects the artifact name and is recorded in
         # build-manifest.txt.  It does not change compiler flags - the build
@@ -48,7 +39,7 @@ on:
     inputs:
       board:
         required: false
-        default: all
+        default: universal
         type: string
       build_type:
         required: false
@@ -77,11 +68,8 @@ jobs:
     name: Validate build inputs
     runs-on: ubuntu-24.04
     steps:
-      # workflow_dispatch constrains board to a choice list, but workflow_call
-      # passes a free-form string.  An unknown board used to fall through the
-      # matrix ternary to "build both boards", while every step guarded by
-      # `inputs.board == matrix.board` evaluated false - the job finished green
-      # having produced nothing.  Fail here instead.
+      # Older reusable callers pass board=all. Manual runs always build
+      # the same image, including both device trees.
       - name: Validate board and build type
         env:
           BOARD: ${{ inputs.board }}
@@ -90,15 +78,14 @@ jobs:
           PUBLISH: ${{ inputs.publish_release }}
         run: |
           set -Eeuo pipefail
-          # A direct pull request has no inputs. A reusable workflow inherits
-          # its caller's event name, but always has a boolean publish input.
-          if [[ "${GITHUB_EVENT_NAME:-}" == pull_request && -z "$BOARD" && -z "${PUBLISH:-}" ]]; then
-            BOARD=all
+          if [[ -z "$BOARD" && ( "${GITHUB_EVENT_NAME:-}" == workflow_dispatch ||
+              ( "${GITHUB_EVENT_NAME:-}" == pull_request && -z "${PUBLISH:-}" ) ) ]]; then
+            BOARD=universal
           fi
           case "$BOARD" in
-            all|visionfive2|mars) ;;
+            all|universal) ;;
             *)
-              echo "unsupported board: '$BOARD' (expected all, visionfive2 or mars)" >&2
+              echo "unsupported board: '$BOARD' (expected universal or all)" >&2
               exit 1
               ;;
           esac
@@ -113,7 +100,11 @@ jobs:
             echo "Choose either a UI preview or a release" >&2
             exit 2
           fi
-          echo "building board=$BOARD build_type=${BUILD_TYPE:-release}"
+          if [[ "${PUBLISH:-}" == true && "${BUILD_TYPE:-release}" != release ]]; then
+            echo "Publishing requires the release build type" >&2
+            exit 2
+          fi
+          echo "building board=universal build_type=${BUILD_TYPE:-release}"
 
       - name: Checkout
         uses: actions/checkout@v5
@@ -159,29 +150,16 @@ jobs:
           PYTHONPYCACHEPREFIX="$RUNNER_TEMP/pycache" python3 -m compileall -q \
             rootfs/overlay/usr/lib/jh7110 rootfs/overlay/usr/bin
 
-      - name: Check each board is still its own
-        run: |
-          set -Eeuo pipefail
-          ./scripts/validate-profile.sh visionfive2
-          ./scripts/validate-profile.sh mars
+      - name: Validate the shared profile and both hardware definitions
+        run: ./scripts/validate-profile.sh universal
 
       - name: Validate source pins and run all host regressions
         run: |
           OFFLINE=1 make verify-sources
           make test
 
-      - name: Verify the actual GTK layout
-        env:
-          BOARD: ${{ inputs.board || 'all' }}
-          PREVIEW_ONLY: ${{ inputs.preview_only }}
-        run: |
-          if [[ "$BOARD" == all && "$PREVIEW_ONLY" == true ]]; then
-            ./build.sh all preview
-          elif [[ "$BOARD" == mars ]]; then
-            make BOARD=mars preview
-          else
-            make BOARD=visionfive2 preview
-          fi
+      - name: Verify the actual GTK layout for both boards
+        run: make BOARD=universal preview
 
       - name: Upload UI previews
         if: inputs.preview_only
@@ -200,6 +178,7 @@ jobs:
           shellcheck --severity=error \
             board/*/profile.conf build.sh packages/gpu/postinst packages/gpu/initramfs-hook \
             scripts/*.sh scripts/lib/*.sh \
+            rootfs/overlay/etc/X11/Xsession.d/15jh7110-local-display \
             rootfs/overlay/usr/bin/jh7110-diagnostics \
             rootfs/overlay/usr/bin/jh7110-gpu \
             rootfs/overlay/usr/bin/jh7110-ha \
@@ -208,6 +187,7 @@ jobs:
             rootfs/overlay/usr/lib/jh7110/common.sh \
             rootfs/overlay/usr/lib/jh7110/homeassistant.sh \
             rootfs/overlay/usr/libexec/jh7110-account \
+            rootfs/overlay/usr/libexec/jh7110-board \
             rootfs/overlay/usr/libexec/jh7110-console-setup \
             rootfs/overlay/usr/libexec/jh7110-greeter \
             rootfs/overlay/usr/libexec/jh7110-prepare \
@@ -239,16 +219,12 @@ jobs:
 
   build:
     if: ${{ !inputs.preview_only }}
-    name: ${{ matrix.board }}
+    name: Universal 8GB (VisionFive 2 v1.3B + Milk-V Mars)
     needs: preflight
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
-      matrix:
-        board: ${{ fromJSON(inputs.board == 'visionfive2' && '["visionfive2"]' || inputs.board == 'mars' && '["mars"]' || '["visionfive2","mars"]') }}
     env:
       BUILD_TYPE: ${{ inputs.build_type || 'release' }}
-      BOARD: ${{ matrix.board }}
+      BOARD: universal
       FAST: ${{ inputs.fast_build && !inputs.publish_release && '1' || '0' }}
       USE_CCACHE: ${{ inputs.fast_build && !inputs.publish_release && '1' || '0' }}
       CCACHE_DIR: ${{ github.workspace }}/.cache/ccache
@@ -359,14 +335,14 @@ jobs:
         run: ./scripts/verify-rootfs-login.sh "$BOARD"
 
       - name: Save private PowerVR Mesa
-        if: env.FAST == '1' && steps.gpu.outputs.reuse != 'true' && (inputs.board != 'all' || matrix.board == 'visionfive2')
+        if: env.FAST == '1' && steps.gpu.outputs.reuse != 'true'
         uses: actions/cache/save@v5
         with:
           path: cache/${{ steps.keys.outputs.mesa }}
           key: ${{ steps.mesa.outputs.cache-primary-key }}
 
       - name: Save clean Debian base
-        if: env.FAST == '1' && steps.rootfs.outputs.reuse != 'true' && (inputs.board != 'all' || matrix.board == 'visionfive2')
+        if: env.FAST == '1' && steps.rootfs.outputs.reuse != 'true'
         uses: actions/cache/save@v5
         with:
           path: cache/${{ steps.keys.outputs.base }}
@@ -399,7 +375,7 @@ jobs:
           path: ${{ env.CCACHE_DIR }}
           key: ubuntu-24.04-${{ runner.arch }}-ccache-v2-${{ steps.keys.outputs.bsp }}
           restore-keys: |
-            ubuntu-24.04-${{ runner.arch }}-ccache-v2-bsp-${{ matrix.board }}-
+            ubuntu-24.04-${{ runner.arch }}-ccache-v2-bsp-universal-
 
       - name: Fetch locked BSP sources
         if: steps.verify.outputs.reuse != 'true'
@@ -428,7 +404,7 @@ jobs:
       - name: Install kernel package and generate initrd
         run: sudo make BOARD="$BOARD" install-kernel
 
-      - name: Stage selected board DTB
+      - name: Stage both device trees
         run: make stage-dtb
 
       - name: Assemble and package image
@@ -444,27 +420,23 @@ jobs:
           sudo make BOARD="$BOARD" BUILD_TYPE="$BUILD_TYPE" "${compression[@]}" \
             BSP_SOURCE_DATE_EPOCH="$BSP_SOURCE_DATE_EPOCH" manifest
 
+      - name: Verify the universal artifact set
+        id: artifacts
+        run: |
+          set -Eeuo pipefail
+          {
+            echo 'files<<BUILD_ASSETS'
+            python3 scripts/verify-universal.py build/universal --files
+            echo 'BUILD_ASSETS'
+          } >> "$GITHUB_OUTPUT"
+
       - name: Upload build artifacts
         uses: actions/upload-artifact@v6
         with:
-          name: jh7110-desktop-${{ matrix.board }}-${{ env.BUILD_TYPE }}
+          name: jh7110-desktop-universal-${{ env.BUILD_TYPE }}
           if-no-files-found: error
           compression-level: 0
-          path: |
-            build/${{ matrix.board }}/image/*.img.xz
-            build/${{ matrix.board }}/image/*.img.xz.sha256
-            build/${{ matrix.board }}/packages/*.deb
-            build/${{ matrix.board }}/u-boot/u-boot.bin
-            build/${{ matrix.board }}/u-boot/u-boot.itb
-            build/${{ matrix.board }}/u-boot/u-boot.img
-            build/${{ matrix.board }}/u-boot/u-boot-*.bin
-            build/${{ matrix.board }}/u-boot/u-boot-*.img
-            build/${{ matrix.board }}/u-boot/spl/u-boot-spl.bin
-            build/${{ matrix.board }}/u-boot/spl/u-boot-spl.bin.normal.out
-            build/${{ matrix.board }}/u-boot/spl/u-boot-spl.dtb
-            build/${{ matrix.board }}/opensbi/platform/generic/firmware/fw_dynamic.bin
-            build/${{ matrix.board }}/release/*.dtb
-            build/${{ matrix.board }}/build-manifest.txt
+          path: ${{ steps.artifacts.outputs.files }}
 
   publish:
     name: Publish GitHub Release
@@ -474,82 +446,33 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Download VisionFive 2 artifact
-        if: inputs.board == 'all' || inputs.board == 'visionfive2'
+      - name: Check out the verifier
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Download the universal image
         uses: actions/download-artifact@v7
         with:
-          name: jh7110-desktop-visionfive2-release
-          path: release/visionfive2
+          name: jh7110-desktop-universal-release
+          path: build/universal
 
-      - name: Download Mars artifact
-        if: inputs.board == 'all' || inputs.board == 'mars'
-        uses: actions/download-artifact@v7
-        with:
-          name: jh7110-desktop-mars-release
-          path: release/mars
-
-      - name: Prefix release assets by board
-        run: |
-          set -Eeuo pipefail
-          for board in visionfive2 mars; do
-            root="release/$board"
-            [[ -d "$root" ]] || continue
-            while IFS= read -r -d '' file; do
-              directory=$(dirname "$file")
-              name=$(basename "$file")
-              case "$name" in *.img.xz|*.img.xz.sha256) continue ;; esac
-              mv "$file" "$directory/jh7110-$board-$name"
-            done < <(find "$root" -type f -print0)
-          done
-
-      # The action rejects the whole release when any single pattern matches
-      # nothing, and a board-specific run has no files for the other board, so
-      # a fixed two-board glob list cannot use fail_on_unmatched_files.  List
-      # the downloaded files by path instead: every entry exists by
-      # construction, which makes the strict check a real safety net for the
-      # empty-release case it is meant to catch.
       - name: Determine release assets
         id: patterns
-        env:
-          BOARD: ${{ inputs.board }}
         run: |
           set -Eeuo pipefail
-          case "$BOARD" in
-            all) boards=(visionfive2 mars) ;;
-            visionfive2|mars) boards=("$BOARD") ;;
-            *)
-              echo "unsupported board: '$BOARD'" >&2
-              exit 1
-              ;;
-          esac
-          files=()
-          for board in "${boards[@]}"; do
-            shopt -s nullglob
-            images=("release/$board/image/"*.img.xz)
-            if [[ ${#images[@]} -ne 1 || ! -s "${images[0]}" || ! -s "${images[0]}.sha256" ]]; then
-              echo "no release assets or incomplete image for $board" >&2
-              exit 1
-            fi
-            (cd "release/$board/image" && sha256sum -c "$(basename "${images[0]}").sha256")
-            while IFS= read -r -d '' file; do
-              files+=("$file")
-            done < <(find "release/$board" -type f -print0 | sort -z)
-          done
-          (( ${#files[@]} )) || {
-            echo "no release assets were downloaded for board $BOARD" >&2
-            exit 1
-          }
           {
             echo 'files<<RELEASE_ASSETS'
-            printf '%s\n' "${files[@]}"
+            python3 scripts/verify-universal.py build/universal --release-files
             echo 'RELEASE_ASSETS'
           } >> "$GITHUB_OUTPUT"
 
       - name: Publish automatic GitHub Release
         uses: softprops/action-gh-release@v3.0.3
         with:
-          tag_name: jh7110-build-${{ github.run_id }}
-          name: JH7110 Desktop build ${{ github.run_id }}
+          tag_name: ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || format('jh7110-build-{0}', github.run_id) }}
+          name: JH7110 Desktop ${{ github.event_name == 'push' && github.ref_type == 'tag' && github.ref_name || github.run_id }}
           target_commitish: ${{ github.sha }}
           generate_release_notes: true
           prerelease: false

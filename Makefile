@@ -1,6 +1,9 @@
 SHELL := /bin/bash
 
-BOARD ?= visionfive2
+BOARD ?= universal
+ifeq ($(BOARD),all)
+override BOARD := universal
+endif
 BUILD_TYPE ?= release
 
 # The board profile is the single source of truth for which U-Boot tree is
@@ -36,6 +39,7 @@ test:
 	python3 tests/test-mirrors.py
 	python3 tests/test-build-reproducibility.py
 	python3 tests/test-boot-config.py
+	python3 tests/test-universal.py
 	python3 tests/test-board-info.py
 	python3 tests/test-release-assets.py
 	python3 tests/test-shipped-python.py
@@ -88,7 +92,19 @@ manifest:
 # A local UI edit should not need a compiler, a network or root privileges.
 .PHONY: preview fast stage-dtb pvr-mesa
 ifeq ($(shell uname -s),Darwin)
-fast preview:
+fast:
+	python3 -B scripts/mac-build.py "$(BOARD)" "$@"
+else
+fast:
+	bash scripts/fast-build.sh "$(BOARD)"
+endif
+
+ifeq ($(BOARD),universal)
+preview:
+	$(MAKE) BOARD=visionfive2 preview
+	$(MAKE) BOARD=mars preview
+else ifeq ($(shell uname -s),Darwin)
+preview:
 	python3 -B scripts/mac-build.py "$(BOARD)" "$@"
 else
 preview: export BOARD := $(BOARD)
@@ -100,9 +116,6 @@ preview:
 	    for size in 800x480 1024x600 1366x768; do \
 	        xvfb-run -a -s "-screen 0 $${size}x24" python3 -B tests/gtk-smoke.py; \
 	    done; echo "Previews in $$GTK_PREVIEW_DIR"
-
-fast:
-	bash scripts/fast-build.sh "$(BOARD)"
 endif
 
 pvr-mesa:
@@ -111,4 +124,6 @@ pvr-mesa:
 stage-dtb:
 	@set -eu; source "board/$(BOARD)/profile.conf"; \
 	    dir="$$OUTPUT_ROOT/$(BOARD)"; mkdir -p "$$dir/release"; \
-	    install -m 0644 "$$dir/kernel/arch/riscv/boot/dts/starfive/$$KERNEL_DTB" "$$dir/release/$$KERNEL_DTB"
+	    for dtb in "$${KERNEL_DTBS[@]}"; do \
+	        install -m 0644 "$$dir/kernel/arch/riscv/boot/dts/starfive/$$dtb" "$$dir/release/$$dtb"; \
+	    done

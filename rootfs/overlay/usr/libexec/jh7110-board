@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Run before machine preparation and the greeter on every boot. A card may
+# move between boards. Only first-run preparation sets the system hostname.
+set -Eeuo pipefail
+root=${JH7110_ROOT:-}
+profiles="$root/usr/share/jh7110/boards"
+config="$root/etc/jh7110/board.conf"
+tree="$root/sys/firmware/devicetree/base/compatible"
+# shellcheck source=/dev/null
+source "${JH7110_LIB:-/usr/lib/jh7110}/common.sh"
+
+# The first compatible is the most specific model. Do not match a derivative
+# such as Mars CM by substring, or treat a fallback compatible as its model.
+selected="$profiles/universal.conf"
+if [[ -r "$tree" ]] && IFS= read -r -d '' model < "$tree" && [[ -n "$model" ]]; then
+    for profile in "$profiles"/*.conf; do
+        if [[ $(sed -n 's/^DT_COMPATIBLE=//p' "$profile") == "$model" ]]; then
+            selected=$profile
+            break
+        fi
+    done
+fi
+[[ "$selected" != "$profiles/universal.conf" ]] || jh7110_log 'unrecognized device tree, using generic JH7110 identity'
+
+# Identity comes only from profiles created at build time. No device-tree
+# bytes are evaluated as shell or used as paths. Preserve local policy.
+identity=$(grep -E '^(BOARD_ID|BOARD_NAME|DEFAULT_HOSTNAME)=' "$selected")
+policy=$(sed -E '/^(BOARD_ID|BOARD_NAME|DEFAULT_HOSTNAME)=/d' "$config")
+render() { printf '%s\n%s\n' "$identity" "$policy"; }
+if ! cmp -s "$config" <(render); then
+    render | jh7110_write_atomic "$config"
+fi

@@ -3,6 +3,18 @@
 按现象找。每条给出先看什么、再看什么，以及哪些操作**不要**做。
 设置向导本身的设计见 [oobe.md](oobe.md)，开机顺序见 [first-boot.md](first-boot.md)。
 
+## 通用镜像启动后板型不对或没有 HDMI 输出
+
+串口连接使用 115200 波特率。检查 U-Boot 输出的 `Retrieving file:` 行，确认读到了与实物相符的 DTB。固件读取不到 EEPROM、保留旧的 `fdtfile` 或加载自身的控制设备树，都可能让系统使用错误的设备树。启动菜单默认等待 3 秒，输入 `2` 选 VisionFive 2 v1.3B，输入 `3` 选 Mars。无交互菜单时可以在 FAT 分区的 `/extlinux/extlinux.conf` 中修改 `DEFAULT`，详见[选板说明](build.md#spi-and-device-tree-selection)。
+
+在 U-Boot 命令行运行 `printenv fdtfile fdt_addr_r pxe_label_override`。已设置的 `pxe_label_override` 可以覆盖菜单的 `DEFAULT`。缺少 `fdt_addr_r` 时，固件可能跳过外部设备树。手选的 DTB 读取失败后，还可能改试其他启动项。请核对最后一次成功加载的路径，再用以下命令查看已加载设备树、识别服务和首次设置读取的板型。
+
+~~~sh
+tr '\0' '\n' < /sys/firmware/devicetree/base/compatible
+journalctl -b -u jh7110-board.service
+cat /etc/jh7110/board.conf
+~~~
+
 ## 先做这两件事
 
 只要能进系统（包括串口），先收集信息：
@@ -22,7 +34,7 @@ jh7110-diagnostics     # 脱敏诊断包，可以附在问题报告里
 
 ## 开机后停在标志画面 / 完全没有输出
 
-启动链（U-Boot → 内核 → rootfs）不在本工程的修改范围内，先看
+启动链涉及 U-Boot、内核和根文件系统，先看
 [boot-regression.md](boot-regression.md) 里的记录，再接串口看 U-Boot 和内核输出。
 
 **不要**在没有串口日志的情况下改分区表或重刷启动固件。
@@ -52,11 +64,11 @@ LightDM 的会话日志里仍然找得到。
 | `the graphical setup is not installed` | `/usr/bin/jh7110-oobe` 不在 | 镜像构建问题 |
 | `was started 3 times without finishing` | 三次没走完向导 | 走控制台路径，或 `sudo jh7110-oobe --reset` 之后再试 |
 | `asked for the console setup on tty9` | 恢复单元已经请求成功 | 按 Ctrl+Alt+F9 |
-| `run 'sudo jh7110-console-setup' from the serial console` | 连启动恢复单元都被拒绝 | 在串口上照抄这句话 |
+| `cannot start tty9 setup` | 启动恢复单元被拒绝 | 检查 polkit 和单元安装情况。已有管理员时从串口登录恢复 |
 
 什么都没有 → 看 LightDM 自己的日志，它没起来。
 
-保底走控制台：
+下列命令需要先用管理员账户登录。全新镜像没有可登录账户，首次设置请使用 HDMI 向导或 greeter 启动的 tty9。
 
 ~~~sh
 sudo systemctl start jh7110-console-setup     # 切到 tty9

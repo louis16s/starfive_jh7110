@@ -135,6 +135,7 @@ STATE_DEFAULTS = {
     "username": "",
     "display_name": "",
     "user_created": False,
+    "creating_login": False,
     "timezone": "",
     "locale": "",
     "keymap": "",
@@ -311,6 +312,31 @@ def local_login_exists(name):
     return False
 
 
+def login_exists(name):
+    if TEST_MODE:
+        with open(rooted("/etc/passwd"), encoding="utf-8", errors="replace") as entries:
+            return any(line.startswith(name + ":") for line in entries)
+    try:
+        pwd.getpwnam(name)
+    except KeyError:
+        return False
+    return True
+
+
+def pending_login(state):
+    """Only recover an unfinished useradd, never an existing or admin-locked login."""
+    name = state["username"]
+    if (state["finalized"] or state["user_created"] or not state["creating_login"]
+            or not name or not valid_username(name) or not local_login_exists(name)):
+        return ""
+    # A fresh Debian useradd has no password. A locked password hash or
+    # disabled system account is not evidence of an interrupted first boot.
+    with open(rooted("/etc/shadow"), encoding="utf-8", errors="replace") as entries:
+        if any(line.startswith(name + ":!:") for line in entries):
+            return name
+    return ""
+
+
 def valid_timezone(name):
     if not re.match(r"^[A-Za-z0-9][A-Za-z0-9_+-]*(/[A-Za-z0-9][A-Za-z0-9_+-]*)*$", name):
         return False
@@ -384,6 +410,14 @@ class State:
         return False
 
     def load(self):
+        # Both setup paths write this marker. An old or incomplete JSON
+        # file must never reopen setup.
+        state = self._load_json()
+        if os.path.exists(DONE_FILE):
+            state["finalized"] = True
+        return state
+
+    def _load_json(self):
         state = dict(STATE_DEFAULTS)
         try:
             with open(self.path, "r") as stream:
@@ -407,6 +441,7 @@ class State:
                 and not local_login_exists(state["username"])):
             state["username"] = ""
             state["display_name"] = ""
+            state["creating_login"] = False
         state["version"] = STATE_VERSION
         return state
 
@@ -488,7 +523,7 @@ class Backend:
 
     # -- the account ------------------------------------------------------
     @method("CreateUser")
-    def create_user(self, params):
+    def create_user(self, params, *, console=False):
         username = require_username(params)
         if not valid_username(username):
             raise SetupError("that user name cannot be used")
@@ -498,9 +533,16 @@ class Backend:
         # A retry may repair this login, even after a wizard restart.
         with State() as state:
             current = state.load()
+            if current["finalized"]:
+                raise SetupError("the setup is already finished")
             if current["username"] and current["username"] != username:
                 raise SetupError("continue setup with the account already created")
+            if console and current["username"] and pending_login(current) != username:
+                raise SetupError("the account is not awaiting a first password")
             if not current["username"]:
+                current["creating_login"] = not login_exists(username)
+                if console and not current["creating_login"]:
+                    raise SetupError("the account already exists")
                 # Record intent before useradd. FinalizeSetup still requires
                 # user_created, which is set only after the entire tool succeeds.
                 current["username"] = username
@@ -513,6 +555,7 @@ class Backend:
             if display_name:
                 current["display_name"] = display_name
             current["user_created"] = True
+            current["creating_login"] = False
             state.save(current)
         return {"username": username}
 
@@ -864,6 +907,21 @@ def listening_socket():
 def main():
     if os.geteuid() != 0 and not TEST_MODE:
         raise SystemExit("jh7110-oobe-backend must run as root")
+    # A local tty9 caller can use the transaction even without GTK, LightDM
+    # or the systemd socket. No extra method is exposed on the socket.
+    if sys.argv[1:]:
+        try:
+            if sys.argv[1:] == ["--console-pending"]:
+                with State() as state:
+                    print(pending_login(state.load()))
+            elif len(sys.argv) == 3 and sys.argv[1] == "--console-create":
+                password = sys.stdin.buffer.readline().decode("utf-8").removesuffix("\n")
+                Backend().create_user({"username": sys.argv[2], "password": password}, console=True)
+            else:
+                raise SetupError("invalid arguments")
+        except (SetupError, OSError, UnicodeError) as error:
+            raise SystemExit("jh7110-oobe-backend: %s" % error) from None
+        return
     if not hasattr(socket, "SO_PEERCRED"):
         # macOS, which is where the host-side tests run; a board is Linux and
         # always has it, so this line is a development convenience and not a

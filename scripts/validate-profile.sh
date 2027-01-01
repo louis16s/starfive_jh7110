@@ -12,7 +12,7 @@ die() {
 
 [[ $# -eq 1 ]] || die "usage: $0 BOARD"
 board=$1
-[[ "$board" == visionfive2 || "$board" == mars ]] || die "unsupported board: $board"
+[[ "$board" == visionfive2 || "$board" == mars || "$board" == universal ]] || die "unsupported board: $board"
 
 profile="$REPO_ROOT/board/$board/profile.conf"
 [[ -f "$profile" ]] || die "missing profile: $profile"
@@ -25,15 +25,8 @@ source "$profile"
 # shellcheck source=../rootfs/overlay/usr/lib/jh7110/common.sh
 source "$REPO_ROOT/rootfs/overlay/usr/lib/jh7110/common.sh"
 
-# The release asset and image name must identify their own board: both board
-# trees share OUTPUT_ROOT=build and the CI release step publishes
-# jh7110-<board>-<basename>, so a copy-pasted layout.conf would silently
-# overwrite the other board's download.
-if [[ "$board" == mars ]]; then
-    board_image_token=mars
-else
-    board_image_token=vf2
-fi
+board_image_token=$board
+[[ "$board" != visionfive2 ]] || board_image_token=vf2
 
 # Every name below is consumed by at least one build script.  An empty or
 # mistyped value surfaces late - after a multi-hour kernel build - or, for the
@@ -48,8 +41,6 @@ for required in \
 done
 
 [[ "${BOARD_ID:-}" == "$board" ]] || die "profile BOARD_ID mismatch"
-[[ -n "${KERNEL_DTB:-}" ]] || die "KERNEL_DTB is empty"
-[[ -n "${KERNEL_DTB_COMPATIBLE:-}" ]] || die "KERNEL_DTB_COMPATIBLE is empty"
 [[ -n "${UBOOT_DEFCONFIG:-}" ]] || die "UBOOT_DEFCONFIG is empty"
 [[ -n "${UBOOT_VARIANT:-}" ]] || die "UBOOT_VARIANT is empty"
 [[ -n "${KERNEL_SOURCE:-}" ]] || die "KERNEL_SOURCE is empty"
@@ -139,6 +130,29 @@ done
 [[ "$KERNEL_PACKAGE_VERSION" =~ ^[0-9][A-Za-z0-9.+:~-]*$ ]] \
     || die "KERNEL_PACKAGE_VERSION is not a valid Debian version: $KERNEL_PACKAGE_VERSION"
 
+# A build target combines real boards, never a fabricated hardware-matrix row.
+if [[ "$board" == universal ]]; then
+    [[ "${TARGET_BOARDS[*]}" == 'visionfive2 mars' &&
+       ${#KERNEL_DTBS[@]} == 2 && ${#KERNEL_COMPATIBLES[@]} == 2 &&
+       "${KERNEL_DTBS[0]}" != "${KERNEL_DTBS[1]}" ]] || die "expected both board DTBs"
+    for index in "${!TARGET_BOARDS[@]}"; do
+        child=${TARGET_BOARDS[index]}
+        "$REPO_ROOT/scripts/validate-profile.sh" "$child"
+        (
+            expected=${KERNEL_DTBS[index]}
+            compatible=${KERNEL_COMPATIBLES[index]}
+            # shellcheck source=/dev/null
+            source "$REPO_ROOT/board/$child/profile.conf"
+            [[ "$expected" == "$KERNEL_DTB" && "$compatible" == "$KERNEL_DTB_COMPATIBLE" ]] \
+                || die "universal DTB mismatch for $child"
+        )
+    done
+    echo "profile OK: universal (${TARGET_BOARDS[*]})"
+    exit 0
+fi
+
+[[ -n "${KERNEL_DTB:-}" ]] || die "KERNEL_DTB is empty"
+[[ -n "${KERNEL_DTB_COMPATIBLE:-}" ]] || die "KERNEL_DTB_COMPATIBLE is empty"
 # The device tree file has to match the compatible string the FIT is checked
 # against, otherwise a board can be built, flashed and never booted.
 [[ "$KERNEL_DTB" == *.dtb ]] || die "KERNEL_DTB must name a .dtb file: $KERNEL_DTB"

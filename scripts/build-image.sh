@@ -42,7 +42,9 @@ readonly template="$REPO_ROOT/board/$board/extlinux.conf.in"
 
 [[ -d "$rootfs_dir" ]] || die "missing rootfs: run make BOARD=$board rootfs"
 [[ -f "$kernel_dir/arch/riscv/boot/Image" ]] || die "missing kernel Image: run make BOARD=$board kernel"
-[[ -f "$kernel_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" ]] || die "missing board DTB"
+for dtb in "${KERNEL_DTBS[@]}"; do
+    [[ -s "$kernel_dir/arch/riscv/boot/dts/starfive/$dtb" ]] || die "missing board DTB: $dtb"
+done
 [[ -f "$template" ]] || die "missing extlinux template"
 
 # rootfs construction copies the host's qemu-riscv64-static into the target
@@ -90,7 +92,7 @@ printf 'build-image: rootfs uses %s MiB; allocating %s MiB image\n' \
 truncate -s "$((image_size_mib * 1024 * 1024))" "$image_path"
 
 # Every identifier the finished image is addressed by comes from here, and a
-# board has to keep the same ones across builds: the root PARTUUID is what
+# target keeps the same ones across builds. The root PARTUUID is what
 # extlinux.conf and /etc/fstab name, and the filesystem UUID and hash seed are
 # what the ext4 metadata and directory checksums are derived from.
 image_identifiers=$(python3 - "$board" <<'PY'  # image-identifiers
@@ -99,9 +101,8 @@ import uuid
 
 # A host that never resolves - RFC 2606 reserves .invalid - because the string
 # only has to be stable and unique to this project: uuid5 turns it into one
-# identifier per board and role.  Nothing about the build machine, the clock or
-# the checkout path enters, so two builders derive the same values, and the two
-# boards never share one.
+# identifier per build target and role. The build machine, the clock and the
+# checkout path have no effect. All copies of the universal image share IDs.
 board = sys.argv[1]
 
 

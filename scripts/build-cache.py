@@ -70,9 +70,9 @@ def key(prefix, files, properties):
 def profile(board):
     result = subprocess.check_output([
         "bash", "-ec", 'source "board/$1/profile.conf"; '
-        'printf "%s\\n" "$KERNEL_DTB" "$KERNEL_SOURCE" "$UBOOT_SOURCE" "$OPENSBI_SOURCE" '
+        'printf "%s\\n" "${KERNEL_DTBS[*]}" "$KERNEL_SOURCE" "$UBOOT_SOURCE" "$OPENSBI_SOURCE" '
         '"$OUTPUT_ROOT" "$KERNEL_PACKAGE_VERSION" "$KERNEL_DEFCONFIG" "$UBOOT_DEFCONFIG" '
-        '"$KERNEL_DTB_COMPATIBLE" "$TARGET_ARCH" "$DEBIAN_SUITE" "$DEBIAN_SNAPSHOT" "$SUPPORTED_LOCALES"',
+        '"${KERNEL_COMPATIBLES[*]}" "$TARGET_ARCH" "$DEBIAN_SUITE" "$DEBIAN_SNAPSHOT" "$SUPPORTED_LOCALES"',
         "profile", board], cwd=ROOT, text=True)
     return result.splitlines()
 
@@ -90,9 +90,12 @@ def base_inputs(values, lock):
 
 def keys(board, values, lock):
     # The partition layout is applied at image assembly, never embedded in the BSP.
-    files = BSP_FILES + [f"configs/{board}.conf", f"board/{board}/profile.conf"]
-    files += sorted(str(p.relative_to(ROOT)) for p in (ROOT / "dts" / board).rglob("*")
-                    if p.is_file() and p.name != ".DS_Store")
+    files = BSP_FILES + ["configs/jh7110.conf"]
+    boards = [board, "visionfive2", "mars"] if board == "universal" else [board]
+    for target in boards:
+        files += [f"configs/{target}.conf", f"board/{target}/profile.conf"]
+        files += sorted(str(p.relative_to(ROOT)) for p in (ROOT / "dts" / target).rglob("*")
+                        if p.is_file() and p.name != ".DS_Store")
     # Full history in Actions is cheap for this repository. Only changes to
     # compilation inputs should move timestamps embedded in the BSP.
     epoch = os.environ.get("BSP_SOURCE_DATE_EPOCH") or subprocess.check_output(
@@ -122,13 +125,18 @@ def keys(board, values, lock):
 
 
 def inventory(directory, dtb):
-    if not dtb.endswith(".dtb") or Path(dtb).name != dtb:
+    names = dtb.split()
+    if (not names or len(names) != len(set(names)) or
+            any(not name.endswith(".dtb") or Path(name).name != name for name in names)):
         raise ValueError("invalid DTB name")
-    paths = set(REQUIRED + ["kernel/arch/riscv/boot/dts/starfive/" + dtb])
+    paths = set(REQUIRED)
+    paths.update("kernel/arch/riscv/boot/dts/starfive/" + name for name in names)
     for pattern in OPTIONAL:
         paths.update(str(path.relative_to(directory)) for path in directory.glob(pattern))
     if sum(name.startswith("packages/linux-image-") for name in paths) != 1:
         raise ValueError("expected one kernel image package")
+    if len(names) > 1 and sum(name.startswith("packages/linux-headers-") for name in paths) != 1:
+        raise ValueError("expected one universal kernel headers package")
     for name in paths:
         item = directory / name
         if (not item.is_file() or item.stat().st_size == 0 or
@@ -201,7 +209,7 @@ def restore_bsp(folder, build, dtb):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=("keys", "base", "save", "restore"))
-    parser.add_argument("board", choices=("mars", "visionfive2"))
+    parser.add_argument("board", choices=("universal", "mars", "visionfive2"))
     args = parser.parse_args()
     values = profile(args.board)
     lock = yaml.safe_load((ROOT / "sources.lock").read_text())

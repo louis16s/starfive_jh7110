@@ -36,14 +36,6 @@ if [[ "${USE_CCACHE:-0}" == 1 ]]; then
     compiler="ccache $compiler"
 fi
 
-# The board DTB is chosen by the generated configuration, not by the defconfig
-# file on disk: `olddefconfig` can change CONFIG_OF_LIST/CONFIG_DEFAULT_DEVICE_TREE
-# and only .config feeds the binman FIT (`fit,fdt-list = "of-list"`).  A board
-# whose DTB never reached .config would still produce a payload that flashes
-# cleanly and cannot boot that board.  Checked below, after olddefconfig.
-board_dtb_token=${KERNEL_DTB%.dtb}
-[[ -n "$board_dtb_token" ]] || die "board profile does not set KERNEL_DTB: $board"
-
 # Every timestamp U-Boot embeds is derived from this; see the file for why.
 pin_build_timestamps
 
@@ -61,8 +53,19 @@ uboot_make() {
 
 uboot_make "$UBOOT_DEFCONFIG"
 uboot_make olddefconfig
-grep -q -- "$board_dtb_token" "$output_dir/.config" \
-    || die "$board_dtb_token is missing from the generated U-Boot configuration"
+of_list=$(sed -n 's/^CONFIG_OF_LIST="\(.*\)"$/\1/p' "$output_dir/.config")
+for dtb in "${KERNEL_DTBS[@]}"; do
+    [[ " $of_list " == *" starfive/${dtb%.dtb} "* ]] \
+        || die "$dtb is missing from U-Boot CONFIG_OF_LIST"
+done
+if [[ "$board" == universal ]]; then
+    for option in BOARD_LATE_INIT ID_EEPROM BOOTMETH_EXTLINUX; do
+        grep -qx "CONFIG_$option=y" "$output_dir/.config" \
+            || die "U-Boot automatic DTB selection requires CONFIG_$option"
+    done
+    ! grep -Eq '^CONFIG_DEFAULT_FDT_FILE=".+"' "$output_dir/.config" \
+        || die "fixed fdtfile overrides EEPROM detection"
+fi
 uboot_make -j"$jobs" all
 
 # JH7110 SPL loads the second stage as a FIT image containing OpenSBI and
@@ -145,18 +148,31 @@ if [[ -x "$dumpimage_tool" ]] || command -v dumpimage >/dev/null 2>&1; then
         || die "invalid JH7110 FIT payload: $payload"
 fi
 
-# The FIT carries every DTB from CONFIG_OF_LIST, so a wrong board would still
-# validate as a FIT.  Prove this board's own DTB is inside it by matching the
-# NUL-terminated compatible string of the board profile; matching a bare
-# "milkv,mars" would also hit "milkv,marscm-emmc".
-python3 - "$payload" "$KERNEL_DTB_COMPATIBLE" <<'PY' \
-    || die "FIT payload has no $KERNEL_DTB_COMPATIBLE DTB: $payload"
-import sys
-
-payload, compatible = sys.argv[1:3]
-with open(payload, "rb") as handle:
-    blob = handle.read()
-sys.exit(0 if compatible.encode() + b"\0" in blob else 1)
-PY
+# An arbitrary match in the payload may come from U-Boot's own product
+# table. Check the FDT that each FIT configuration actually references.
+fit_dtb=$(mktemp "$output_dir/.fit-dtb.XXXXXX")
+trap 'rm -f "$fit_dtb"' EXIT
+for index in "${!KERNEL_DTBS[@]}"; do
+    dtb=${KERNEL_DTBS[index]}
+    token="starfive/${dtb%.dtb}"
+    found=0
+    for config in $(fdtget -l "$payload" /configurations); do
+        [[ $(fdtget "$payload" "/configurations/$config" description) == "$token" ]] || continue
+        node=$(fdtget "$payload" "/configurations/$config" fdt)
+        [[ $(fdtget "$payload" "/configurations/$config" firmware) == opensbi &&
+           $(fdtget "$payload" "/configurations/$config" loadables) == uboot &&
+           $(fdtget "$payload" "/images/$node" type) == flat_dt &&
+           $(fdtget "$payload" "/images/$node" description) == "$token" ]] \
+            || die "wrong FDT in FIT configuration $config"
+        # The pinned binman layout stores uncompressed DTBs inline.
+        fdtget -t bu "$payload" "/images/$node" data |
+            python3 -c 'import sys; sys.stdout.buffer.write(bytes(map(int, sys.stdin.buffer.read().split())))' > "$fit_dtb"
+        read -r model _ <<< "$(fdtget "$fit_dtb" / compatible)"
+        [[ "$model" == "${KERNEL_COMPATIBLES[index]}" ]] \
+            || die "wrong FIT model for $dtb: $model"
+        found=1
+    done
+    (( found )) || die "missing FIT configuration: $token"
+done
 
 printf 'U-Boot build complete: %s\n' "$board"

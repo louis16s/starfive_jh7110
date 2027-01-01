@@ -223,9 +223,8 @@ def main():
     if error:
         print("jh7110-oobe: 图形界面不可用（%s）" % error, file=sys.stderr)
         print(
-            "jh7110-oobe: 可以在 tty9 上用命令行完成最小设置"
-            "（sudo systemctl start jh7110-console-setup，或直接在串口上运行"
-            " sudo jh7110-console-setup）",
+            "jh7110-oobe: 按 Ctrl+Alt+F9 查看控制台设置。"
+            "已有管理员账户时，也可登录串口后运行 sudo jh7110-console-setup。",
             file=sys.stderr,
         )
         return 1
@@ -823,7 +822,7 @@ class Wizard:
         box = self.page_box(
             "设备名称", "设备名称会出现在终端提示符、局域网和 SSH 登录提示里。"
         )
-        self.hostname_entry = self.entry("jh7110-mars")
+        self.hostname_entry = self.entry(self.board.get("default_hostname") or "jh7110")
         self.hostname_entry.connect("changed", lambda _entry: self.check_hostname())
         box.pack_start(
             self.labelled(

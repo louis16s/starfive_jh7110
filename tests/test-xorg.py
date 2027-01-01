@@ -119,6 +119,7 @@ time.sleep(8)
         self.assertEqual(proc.returncode, 0, err)
         self.assertEqual(self.launches()[-1], [args, [None] * 4])
         self.assertIn("software", (self.run_dir / "status").read_text())
+        self.assertEqual((self.run_dir / "hostname-3").read_text().strip(), os.uname().nodename)
         self.assertFalse(self.signals)
 
     def test_success_needs_scanout_and_xorg_confirmation_and_relays_signals(self):
@@ -131,6 +132,7 @@ time.sleep(8)
         lib = f"{self.root}/opt/jh7110/pvr/lib"
         self.assertEqual(env, [lib, f"{self.root}/dev/dri/card1", "pvr", lib + "/dri"])
         self.assertIn("PowerVR glamor", (self.run_dir / "status").read_text())
+        self.assertEqual((self.run_dir / "hostname-3").read_text().strip(), os.uname().nodename)
         proc.send_signal(signal.SIGHUP)
         self.wait_for((self.root / "reset").exists)
         self.stop(proc)
@@ -175,6 +177,64 @@ time.sleep(8)
         self.assertTrue((self.run_dir / "failed").exists())
         self.signals.clear()
         self.fallback("hardware")
+
+
+class LocalDisplay(unittest.TestCase):
+    def test_greeter_and_user_session_only_refresh_the_renamed_local_display(self):
+        helper = "etc/X11/Xsession.d/15jh7110-local-display"
+        self.assertIn("sh /" + helper, (OVERLAY / "usr/libexec/jh7110-greeter").read_text())
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            script = (OVERLAY / helper).read_text().replace("/run/jh7110-xorg/", tmp + "/")
+            (folder / "hostname-3").write_text("jh7110-mars\n")
+            (folder / "hostname").write_text('#!/bin/sh\necho "$AFTER"\n')
+            (folder / "xauth").write_text("""#!/bin/sh
+case "$*" in
+    "-i list jh7110-mars/unix:3")
+        printf '%s %s %032d\\n' old MIT-MAGIC-COOKIE-1 0
+        printf '%s %s %032d\\n' old OTHER 0
+        ;;
+    "-q source -")
+        awk '$1 == "add" && $2 == ":3" && $3 == "MIT-MAGIC-COOKIE-1" { n++ }
+             END { if (NR == 1 && n == 1) print "updated" }' > result
+        ;;
+    *) echo unexpected > result ;;
+esac
+""")
+            for name in ("xauth", "hostname"):
+                (folder / name).chmod(0o755)
+            for display, name, refresh in ((":3", "jh7110-mars", False), (":2", "new", False),
+                                           ("localhost:3", "new", False), (":3/1", "new", False),
+                                           (":3.", "new", False), (":3.0.1", "new", False),
+                                           (":3.x", "new", False), (":3.0", "new", True),
+                                           (":3", "new", True)):
+                with self.subTest(display=display, name=name):
+                    output = folder / "result"
+                    output.unlink(missing_ok=True)
+                    run = subprocess.run(["sh", "-ec", script], cwd=folder, check=True,
+                                         env=dict(PATH=tmp + ":" + os.environ["PATH"],
+                                                  DISPLAY=display, AFTER=name),
+                                         text=True, capture_output=True)
+                    self.assertEqual(run.stdout + run.stderr, "")
+                    self.assertEqual(output.exists(), refresh)
+                    if refresh:
+                        self.assertEqual(output.read_text(), "updated\n")
+
+    def test_completed_setup_refreshes_before_a_second_greeter(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            (folder / "oobe.done").touch()
+            helper = folder / "display"
+            helper.write_text("echo refresh >> calls\n")
+            greeter = folder / "greeter"
+            greeter.write_text("#!/bin/sh\necho greeter >> calls\n")
+            greeter.chmod(0o755)
+            wrapper = (OVERLAY / "usr/libexec/jh7110-greeter").read_text().replace(
+                "/etc/X11/Xsession.d/15jh7110-local-display", '"$HOME/display"')
+            subprocess.run(["bash", "-c", wrapper], cwd=folder, check=True,
+                           env=dict(PATH=os.environ["PATH"], HOME=tmp, DISPLAY=":0",
+                                    JH7110_STATE_DIR=tmp, JH7110_REAL_GREETER=str(greeter)))
+            self.assertEqual((folder / "calls").read_text().splitlines(), ["refresh", "greeter"])
 
 
 if __name__ == "__main__":

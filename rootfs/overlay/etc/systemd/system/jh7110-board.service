@@ -1,0 +1,17 @@
+[Unit]
+Description=Identify the JH7110 board from the running device tree
+ConditionPathExists=/usr/share/jh7110/boards/universal.conf
+After=local-fs.target
+Before=jh7110-prepare.service display-manager.service jh7110-oobe-backend.service ssh.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/jh7110-board
+TimeoutStartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+ReadWritePaths=/etc/jh7110
+ProtectHome=yes
+
+[Install]
+WantedBy=multi-user.target

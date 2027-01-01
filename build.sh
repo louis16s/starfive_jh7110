@@ -7,9 +7,10 @@ Usage:
   ./build.sh BOARD [fast|preview|check|profile|verify-sources|host-check|fetch|kernel|uboot|opensbi|gpu-package|pvr-mesa|rootfs|install-kernel|image|compress|manifest]
 
 Boards:
+  universal    One 8GB image for VisionFive 2 v1.3B and Milk-V Mars (default in make)
   visionfive2   StarFive VisionFive 2 8GB
   mars          Milk-V Mars 8GB
-  all           Run the selected target for both board profiles
+  all           Alias for universal
 
 Commands:
   preview         Render setup and board information windows without building an image
@@ -41,17 +42,9 @@ board=$1
 target=${2:-check}
 
 case "$board" in
-    visionfive2|mars)
+    universal|all|visionfive2|mars)
+        [[ "$board" != all ]] || board=universal
         make BOARD="$board" BUILD_TYPE="${BUILD_TYPE:-release}" "$target"
-        ;;
-    all)
-        if [[ "$target" == "image" ]]; then
-            echo "image target does not support BOARD=all yet" >&2
-            exit 2
-        fi
-        for board_name in visionfive2 mars; do
-            make BOARD="$board_name" BUILD_TYPE="${BUILD_TYPE:-release}" "$target"
-        done
         ;;
     -h|--help)
         usage

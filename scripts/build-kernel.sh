@@ -39,7 +39,7 @@ pin_build_timestamps
 mkdir -p "$output_dir"
 kernel_make() {
     env -u BOARD -u BUILD_TYPE -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
-        LOCALVERSION= JH7110_KERNEL_DTB="$KERNEL_DTB" \
+        LOCALVERSION= JH7110_KERNEL_DTB="${KERNEL_DTBS[*]}" \
         MAKEFILES="$REPO_ROOT/scripts/lib/rogue-kbuild.mk" \
         make -C "$kernel_source" O="$output_dir" ARCH=riscv \
         CROSS_COMPILE="$cross_compile" CC="$compiler" "$@"
@@ -138,13 +138,14 @@ kernel_release=$(<"$output_dir/include/config/kernel.release")
 [[ "$kernel_release" == *"-jh7110-$BOARD_ID" ]] || die "wrong board kernel release: $kernel_release"
 
 build_desktop_dtb() {
-    if [[ "$board" == mars ]]; then
+    local dtb=$1
+    if [[ "$dtb" == jh7110-milkv-mars.dtb ]]; then
         command -v dtc >/dev/null 2>&1 || die "missing dtc"
         "${cross_compile}gcc" -E -nostdinc -undef -D__DTS__ -x assembler-with-cpp \
             -I "$kernel_source/arch/riscv/boot/dts/starfive" \
             -I "$kernel_source/include" \
             "$REPO_ROOT/dts/mars/desktop.dts" -o "$output_dir/mars-desktop.dts"
-        dtc -I dts -O dtb -o "$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
+        dtc -I dts -O dtb -o "$output_dir/arch/riscv/boot/dts/starfive/$dtb" \
             "$output_dir/mars-desktop.dts"
     fi
 }
@@ -180,10 +181,9 @@ verify_hdmi_audio() {
 }
 
 patch_8g_memory_dtb() {
-    local dtb_path memory_reg
+    local dtb_path=$1 memory_reg
     command -v fdtput >/dev/null 2>&1 || die "missing fdtput"
     command -v fdtget >/dev/null 2>&1 || die "missing fdtget"
-    dtb_path="$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB"
     [[ -f "$dtb_path" ]] || die "missing selected DTB: $dtb_path"
 
     # Check the actual binary device tree, including packaging-time rebuilds.
@@ -214,8 +214,45 @@ patch_8g_memory_dtb() {
         || die "selected DTB does not describe 8GB RAM: $memory_reg"
 }
 
-build_desktop_dtb
-patch_8g_memory_dtb
+prepare_desktop_dtbs() {
+    local index dtb dtb_path expected node compatible cma_compatible cma_size cma_hi cma_lo cma_mib
+    for index in "${!KERNEL_DTBS[@]}"; do
+        dtb=${KERNEL_DTBS[index]}
+        expected=${KERNEL_COMPATIBLES[index]}
+        dtb_path="$output_dir/arch/riscv/boot/dts/starfive/$dtb"
+        build_desktop_dtb "$dtb"
+        patch_8g_memory_dtb "$dtb_path"
+        for node in /display-subsystem /soc/dc8200@29400000 /soc/hdmi@29590000 /soc/gpu@18000000; do
+            [[ "$(fdtget "$dtb_path" "$node" status)" == okay ]] \
+                || die "graphics node disabled: $node"
+        done
+        compatible=$(fdtget "$dtb_path" / compatible)
+        [[ "${compatible%% *}" == "$expected" ]] \
+            || die "DTB compatible does not match board: $compatible"
+
+        # Display, GPU and VPU allocations all come out of the CMA pool.  A board DTS
+        # without a linux,cma node does not fail to build; it falls back to the small
+        # built-in default, and the failure then appears on the desk as an HDMI mode
+        # that will not set or as stutter while the kernel migrates pages out of an
+        # exhausted pool.  VisionFive 2 supplies this node itself; Mars needs the one
+        # in dts/mars/desktop.dts, so both are checked here.
+        cma_compatible=$(fdtget "$dtb_path" /reserved-memory/linux,cma compatible 2>/dev/null || true)
+        cma_size=$(fdtget -t x "$dtb_path" /reserved-memory/linux,cma size 2>/dev/null || true)
+        [[ "$cma_compatible" == shared-dma-pool ]] \
+            || die "DTB has no CMA pool for the display and GPU: /reserved-memory/linux,cma"
+        fdtget "$dtb_path" /reserved-memory/linux,cma linux,cma-default >/dev/null 2>&1 \
+            || die "DTB CMA pool is not the default pool: /reserved-memory/linux,cma"
+        read -r cma_hi cma_lo <<<"$cma_size"
+        if [[ ! "$cma_hi" =~ ^[0-9a-f]+$ || ! "$cma_lo" =~ ^[0-9a-f]+$ ]]; then
+            die "cannot read the CMA pool size: '$cma_size'"
+        fi
+        cma_mib=$(((16#$cma_hi * 4294967296 + 16#$cma_lo) / 1048576))
+        (( cma_mib >= 256 )) || die "CMA pool is too small for the desktop: ${cma_mib} MiB"
+        printf 'kernel: %s CMA pool %s MiB\n' "$dtb" "$cma_mib"
+    done
+}
+
+prepare_desktop_dtbs
 
 package_dir="$REPO_ROOT/$OUTPUT_ROOT/$board/packages"
 package_output_root="$REPO_ROOT/$OUTPUT_ROOT/$board"
@@ -235,38 +272,8 @@ PATH="$date_shim:$PATH" \
     DPKG_FLAGS=-d \
     -j"$jobs" bindeb-pkg
 rm -rf "$date_shim"
-# Packaging may invoke dtbs again; restore the board-specific desktop DTB
-# consumed by the image assembler and validate the final output.
-build_desktop_dtb
-patch_8g_memory_dtb
-dtb_path="$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB"
-for node in /display-subsystem /soc/dc8200@29400000 /soc/hdmi@29590000 /soc/gpu@18000000; do
-    [[ "$(fdtget "$dtb_path" "$node" status)" == okay ]] \
-        || die "graphics node disabled: $node"
-done
-compatible=$(fdtget "$dtb_path" / compatible)
-[[ " $compatible " == *" $KERNEL_DTB_COMPATIBLE "* ]] \
-    || die "DTB compatible does not match board: $compatible"
-
-# Display, GPU and VPU allocations all come out of the CMA pool.  A board DTS
-# without a linux,cma node does not fail to build; it falls back to the small
-# built-in default, and the failure then appears on the desk as an HDMI mode
-# that will not set or as stutter while the kernel migrates pages out of an
-# exhausted pool.  VisionFive 2 supplies this node itself; Mars needs the one
-# in dts/mars/desktop.dts, so both are checked here.
-cma_compatible=$(fdtget "$dtb_path" /reserved-memory/linux,cma compatible 2>/dev/null || true)
-cma_size=$(fdtget -t x "$dtb_path" /reserved-memory/linux,cma size 2>/dev/null || true)
-[[ "$cma_compatible" == shared-dma-pool ]] \
-    || die "DTB has no CMA pool for the display and GPU: /reserved-memory/linux,cma"
-fdtget "$dtb_path" /reserved-memory/linux,cma linux,cma-default >/dev/null 2>&1 \
-    || die "DTB CMA pool is not the default pool: /reserved-memory/linux,cma"
-read -r cma_hi cma_lo <<<"$cma_size"
-if [[ ! "$cma_hi" =~ ^[0-9a-f]+$ || ! "$cma_lo" =~ ^[0-9a-f]+$ ]]; then
-    die "cannot read the CMA pool size: '$cma_size'"
-fi
-cma_mib=$(((16#$cma_hi * 4294967296 + 16#$cma_lo) / 1048576))
-(( cma_mib >= 256 )) || die "CMA pool is too small for the desktop: ${cma_mib} MiB"
-printf 'kernel: CMA pool %s MiB\n' "$cma_mib"
+# Packaging can invoke dtbs again. Revalidate what the image assembler sees.
+prepare_desktop_dtbs
 
 shopt -s nullglob
 deb_files=("$package_output_root"/*.deb)
@@ -285,10 +292,15 @@ for kind in image headers; do
     done
 done
 image_deb="$package_output_root/linux-image-${kernel_release}_${KERNEL_PACKAGE_VERSION}_riscv64.deb"
-packaged_dtbs=$(dpkg-deb --fsys-tarfile "$image_deb" | tar -tf - | sed -nE '/\.dtbo?$/p')
-[[ "$packaged_dtbs" == "./usr/lib/linux-image-$kernel_release/starfive/$KERNEL_DTB" ]] \
-    || die "kernel package must contain only $KERNEL_DTB, found: $packaged_dtbs"
+packaged_dtbs=$(dpkg-deb --fsys-tarfile "$image_deb" | tar -tf - | sed -nE '/\.dtbo?$/p' | LC_ALL=C sort)
+expected_dtbs=$(for dtb in "${KERNEL_DTBS[@]}"; do
+    printf './usr/lib/linux-image-%s/starfive/%s\n' "$kernel_release" "$dtb"
+done | LC_ALL=C sort)
+[[ "$packaged_dtbs" == "$expected_dtbs" ]] \
+    || die "kernel package DTBs must be: $expected_dtbs, found: $packaged_dtbs"
 for deb_file in "${deb_files[@]}"; do
+    # The build's linux-libc-dev would downgrade Debian's userspace headers.
+    [[ "${deb_file##*/}" != linux-libc-dev_* ]] || continue
     install -m 0644 "$deb_file" "$package_dir/"
 done
 for metadata_file in "${package_metadata[@]}"; do
@@ -309,8 +321,5 @@ for package_file in "$package_dir"/linux-*.deb "$package_dir"/*.buildinfo \
         "$(stat -c %s "$package_file")" \
         "$(sha256sum "$package_file" | cut -d' ' -f1)"
 done
-
-dtb_path="$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB"
-[[ -f "$dtb_path" ]] || die "kernel build did not produce $KERNEL_DTB"
 
 printf 'kernel build complete: %s (%s), packages: %s\n' "$board" "$kernel_release" "$package_dir"

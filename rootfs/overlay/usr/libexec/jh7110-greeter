@@ -58,9 +58,19 @@ ask_for_recovery() {
     if systemctl start --no-block "$RECOVERY_UNIT" 2>/dev/null; then
         log "asked for the console setup on tty9; press Ctrl+Alt+F9 to use it"
     else
-        log "run 'sudo jh7110-console-setup' from the serial console to create an account"
+        log "cannot start tty9 setup; an administrator can run 'sudo jh7110-console-setup' after login"
     fi
 }
+
+refresh_local_display() {
+    if [[ -n "${DISPLAY:-}" && -r /etc/X11/Xsession.d/15jh7110-local-display ]]; then
+        sh /etc/X11/Xsession.d/15jh7110-local-display || true
+    fi
+}
+
+# LightDM can start another greeter against the original X server after
+# logout. Refresh even when a previous session already completed setup.
+refresh_local_display
 
 # Nothing below can do anything about a missing login screen, but a silent
 # black display is the one failure here that leaves no trace at all, and this
@@ -99,6 +109,9 @@ fi
 log "starting the first-run setup"
 add_attempt
 "$WIZARD"
+
+# The wizard may have renamed the machine since this session started.
+refresh_local_display
 
 # The wizard exits 0 whether the user finished or closed the window, so what
 # says which happened is the file it writes at the end, not its status.

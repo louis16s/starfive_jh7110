@@ -84,6 +84,7 @@ rsync -a --chown=root:root \
 # trees that were edited on a filesystem that does not, so the mode each
 # helper must have is stated here rather than assumed.
 chmod 0755 "$rootfs_dir/usr/libexec/jh7110-prepare" \
+    "$rootfs_dir/usr/libexec/jh7110-board" \
     "$rootfs_dir/usr/libexec/jh7110-xorg" \
     "$rootfs_dir/usr/libexec/jh7110-console-setup" \
     "$rootfs_dir/usr/libexec/jh7110-account" \
@@ -103,18 +104,9 @@ chmod 0755 "$rootfs_dir/usr/libexec/jh7110-prepare" \
 # otherwise produce an image that fails its own check.
 chmod 0644 "$rootfs_dir/etc/polkit-1/rules.d/50-jh7110-oobe.rules"
 
-install -d -m 0755 "$rootfs_dir/etc/jh7110"
-cat > "$rootfs_dir/etc/jh7110/board.conf" <<EOF
-BOARD_ID=$BOARD_ID
-BOARD_NAME='$BOARD_NAME'
-DEFAULT_HOSTNAME=$DEFAULT_HOSTNAME
-TIMEZONE=$TIMEZONE
-DEFAULT_LOCALE=$DEFAULT_LOCALE
-DEFAULT_LANGUAGE=$DEFAULT_LANGUAGE
-SUPPORTED_LOCALES='$SUPPORTED_LOCALES'
-ACCOUNT_MODEL=$ACCOUNT_MODEL
-DEFAULT_USER=$DEFAULT_USER
-EOF
+# shellcheck source=lib/board-config.sh
+source "$REPO_ROOT/scripts/lib/board-config.sh"
+install_board_config "$rootfs_dir"
 
 # mmdebstrap --mode=root copies the build host's /etc/hostname and /etc/hosts
 # into the target, and nothing used to overwrite them: two runs of the same
@@ -452,22 +444,15 @@ chroot "$rootfs_dir" /usr/bin/env -i \
             cat /etc/hosts >&2
             exit 1
         fi
-        # The two boards are built from one tree by one recipe, and the profile
-        # is the only thing that decides which of them this image is.  The name
-        # the board answers to is written by that profile, so the check is that
-        # this image carries its own name and not the other board name - a copy
-        # and paste that reached /etc/hostname would otherwise ship a Mars that
-        # calls itself a VisionFive 2.
+        # The universal image is neutral until it reads the running device tree.
         grep -qx "$DEFAULT_HOSTNAME" /etc/hostname
-        if [[ "$DEFAULT_HOSTNAME" == jh7110-mars ]]; then
-            other_hostname=jh7110-vf2
-        else
-            other_hostname=jh7110-mars
-        fi
-        if grep -q "$other_hostname" /etc/hostname /etc/hosts; then
-            echo "rootfs: this image carries the name of the other board: $other_hostname" >&2
-            exit 1
-        fi
+        for other_hostname in jh7110-mars jh7110-vf2; do
+            [[ "$other_hostname" != "$DEFAULT_HOSTNAME" ]] || continue
+            if grep -q "$other_hostname" /etc/hostname /etc/hosts; then
+                echo "rootfs: unexpected hostname: $other_hostname" >&2
+                exit 1
+            fi
+        done
         test -s /usr/lib/xorg/modules/drivers/modesetting_drv.so
         test -s /usr/share/xsessions/xfce.desktop
         # The greeter runs the wrapper, and the wrapper execs the real greeter

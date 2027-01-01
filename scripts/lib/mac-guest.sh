@@ -13,7 +13,7 @@ report_failure() {
 trap report_failure EXIT
 read -r board target format threads preset build_type proxy < /mnt/request
 case "$board:$target" in
-    mars:fast|visionfive2:fast|mars:preview|visionfive2:preview) ;;
+    universal:fast|mars:fast|visionfive2:fast|mars:preview|visionfive2:preview) ;;
     *) exit 2 ;;
 esac
 if [[ "$proxy" != 0 ]]; then

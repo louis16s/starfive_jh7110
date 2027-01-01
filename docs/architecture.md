@@ -1,13 +1,13 @@
 # JH7110 Desktop Architecture
 
-Status: implemented BSP image builder; hardware acceptance remains board-dependent
-Boards: `visionfive2` and `mars`
-Userspace: one Debian Trixie riscv64 rootfs
-Kernel strategy: stable StarFive 6.12 BSP first, mainline experiments isolated
+The `universal` image targets StarFive VisionFive 2 v1.3B and Milk-V Mars,
+both with 8 GiB RAM. Hardware acceptance remains separate for each model.
 
 ## Design goals
 
-The project is a source-driven image builder, not a vendor image repackager. One Debian rootfs and one package policy are shared by both boards. A board profile selects only the parts that truly differ: bootloader output, DTB, firmware inputs, storage layout, boot arguments, PHY/power settings, capability expectations and small patches.
+Both boards use the same Debian Trixie riscv64 system, StarFive kernel,
+OpenSBI and U-Boot. Each board retains its own Linux device tree, identity
+and capability matrix. The disk can move between boards without rebuilding.
 
 The order of priorities is:
 
@@ -26,11 +26,11 @@ sources.lock
       v
 source cache + verified commits + license gate
       |
-      +--> board profile ------------------------------+
-      |    (VF2 or Mars, DTB, U-Boot, layout, caps)    |
+      +--> universal profile --------------------------+
+      |    (shared BSP and layout, two Linux DTBs)    |
       |                                                v
       +--> kernel + patches + config ----------> Debian kernel .deb
-      +--> OpenSBI + U-Boot + DTB -------------> board boot artifacts
+      +--> OpenSBI + U-Boot + FDTs ------------> one SPI pair
       +--> mmdebstrap/debootstrap --------------> common Debian rootfs
       +--> packaged GPU/VPU inputs --------------> optional BSP packages
       +--> image assembler ----------------------> GPT .img
@@ -123,36 +123,30 @@ switches and removals.
 
 ## Board profile contract
 
-Every board profile must define these fields before a build can start:
-
-* `TARGET_BOARD`: `visionfive2` or `mars`.
-* Exact kernel, U-Boot, OpenSBI and DTB source/revision.
-* DTB filename and `/boot/dtbs/<kernel-release>/` install path.
-* U-Boot/SPL/OpenSBI output names and SPI offsets.
-* Boot media and root device policy.
-* Required firmware and license status.
-* Memory expectation and 8GB validation status.
-* Capability matrix reference and PASS/WARN/SKIP rules.
-* Board-specific kernel fragments/patches.
-
-The build must fail if a profile requests another board's DTB or bootloader, if the DTB model/compatible does not match the board, or if a required proprietary input has no accepted license record.
+`configs/jh7110.conf` defines the shared defconfigs, source names, storage
+layout and boot media. `board/universal/profile.conf` combines the two
+physical definitions under `configs/`. `TARGET_BOARDS`, `KERNEL_DTBS` and
+`KERNEL_COMPATIBLES` use the same ordering. Only physical boards appear
+in `configs/hardware-matrix.yaml`. The universal target has no synthetic DTB.
+Each model must pass its own profile validation.
 
 ## Boot chain
 
-The first boot design is:
-
 ```text
-SPI NOR: board-specific SPL
-    -> OpenSBI firmware payload
-    -> board-specific U-Boot
-    -> extlinux.conf on the boot partition
-    -> selected Debian kernel + initrd + board DTB
-    -> rootfs partition
+SPI NOR: SPL
+    -> FIT containing OpenSBI, U-Boot and board FDTs
+    -> U-Boot fdtfile from EEPROM or a saved override
+    -> FAT32 /extlinux/extlinux.conf
+    -> shared kernel and initrd plus one selected Linux DTB
+    -> ext4 rootfs
 ```
 
-The kernel path is package-managed. `/boot` contains `Image` or `vmlinuz`, initrds, versioned DTBs and `extlinux/extlinux.conf`. The configuration must allow at least a current and previous kernel entry. U-Boot must not embed a hard-coded rootfs or kernel path in source code.
-
-Although upstream U-Boot documents shared VisionFive 2/Mars binaries with board detection, this project will keep board-labelled build outputs and independent validation. Mars will explicitly select `jh7110-milkv-mars.dtb`; a VF2 fallback is a build/test error, not a recovery strategy.
+The automatic entry uses `FDTDIR /dtbs/<kernel-release>`. The manual entries
+point directly at the respective `starfive/*.dtb`. All three have identical
+boot arguments and PARTUUIDs. The bootloader's own control DTB and the BSP's
+Linux DTB have distinct roles. The build verifies both FIT references and
+Linux DTBs. See [the boot procedure](build.md#spi-and-device-tree-selection)
+for EEPROM and saved-environment limitations.
 
 ## Kernel strategy
 
@@ -160,7 +154,11 @@ Although upstream U-Boot documents shared VisionFive 2/Mars binaries with board 
 
 The stable branch starts from the locked StarFive 6.12 BSP. Common kernel configuration enables the JH7110 platform, SMP, 8GB-capable memory handling, CMA, DRM/KMS, HDMI/display, storage, USB, PCIe/NVMe, networking, audio, containers and diagnostics. Board fragments only change real board differences.
 
-Kernel packaging produces a normal Debian `linux-image-jh7110` package, headers and DTBs. Modules are installed through dpkg; no build step may rely on copying random modules into a rootfs.
+One `-jh7110-universal` kernel package supplies the image, module tree and
+two verified DTBs. Assembly extracts the payload into a temporary tree and
+merges it with Debian's merged-usr layout. Direct reinstallation on a FAT
+`/boot` cannot use dpkg backup links. Only matching kernel headers and the
+two PowerVR packages ship as separate Debian packages.
 
 ### Mainline experimental
 
@@ -196,8 +194,8 @@ The rootfs is generated from Debian Trixie `riscv64` using a pinned snapshot and
 * No copied vendor rootfs.
 * `systemd`, NetworkManager, SSH, sudo, journald, udev, dbus, polkit, locales and PipeWire/WirePlumber as normal packages.
 * `zh_CN.UTF-8` and `en_US.UTF-8` generated explicitly.
-* Board hostname written by `jh7110-prepare.service` (and shipped in the image's
-  `/etc/hostname` and `/etc/hosts`), not baked permanently into a common rootfs.
+* The base hostname is `jh7110-universal` until hardware detection. On the
+  first boot, preparation sets the board default in `/etc/hostname` and `/etc/hosts`.
 
 The rootfs is the same package manifest for both boards. Board-specific packages are additive and selected by profile. APT remains the owner of ordinary Debian libraries and desktop components.
 
@@ -213,12 +211,16 @@ Initial image layout is GPT with a board-independent partition contract:
 The image file is intentionally not sized to 8GB RAM. It has a minimum build size and supports larger target media. `growpart` and `resize2fs` run once by `jh7110-prepare.service`, which records
 `/var/lib/jh7110/prepare.done`; the unit's `ConditionPathExists` skips it on every
 later boot. Removing that file, or running `/usr/libexec/jh7110-prepare` by hand,
-repeats the whole sequence. Bootloader SPI contents are separate board artifacts and are not blindly embedded into a generic disk image.
+repeats the whole sequence. The common SPI pair is distributed separately from the disk.
 
 ## Services and first boot
 
-First boot is split along the line that matters: what a machine can do on its
-own, and what needs a person.
+On every boot `jh7110-board.service` uses the most specific compatible from
+the running device tree to update board identity in `/etc/jh7110/board.conf`.
+It reads only profiles installed at build time, preserves local policy and
+leaves the chosen system hostname and accounts alone. Unrecognized hardware
+gets the generic identity. The service runs before preparation, SSH, the
+wizard backend and LightDM.
 
 `jh7110-prepare.service` (oneshot, `TimeoutStartSec=300`, no tty,
 `ConditionPathExists=!/var/lib/jh7110/prepare.done`) is the machine half:
@@ -259,8 +261,10 @@ The account it creates is the image's only human account. Root ships locked
 box, and `PermitRootLogin no` in `/etc/ssh/sshd_config.d/90-jh7110.conf` keeps
 root off sshd, so the account that uses sudo is the only way in. Creating,
 repairing and checking it is one tool, `/usr/libexec/jh7110-account`: the
-console setup and the graphical setup call the same one, and a board whose
-desktop cannot start can have its account repaired by hand. The password is read
+console invokes the backend locally to share the wizard's account transaction
+and lock without relying on a running greeter or socket. The recovery path only
+retries a recorded new login that still has its initial locked password field.
+Administrators can also use the account tool directly. The password is read
 from standard input and handed to `chpasswd` over a pipe - never an argument,
 because arguments are visible in `ps`, in the journal and in a shell history.
 
@@ -273,18 +277,17 @@ the hardware report.
 
 ## CI and reproducibility
 
-The [fast build](build.md) separates two reusable inputs. A pristine
-Debian base is shared between boards. It contains the locked package set
-and generated locales before applying the overlay. The board-specific BSP
-cache contains the exact kernel, DTB, .deb packages, OpenSBI and U-Boot
-outputs. The compiler cache is a fallback for changed BSP inputs. Each
-image has its own working tree for account checks, boot configuration,
-initramfs and filesystem assembly. A published build regenerates both layers.
+The [fast build](build.md) caches the pristine Debian base, private Mesa
+runtime and universal BSP separately. The BSP cache requires one kernel
+image package, one matching headers package, the two DTBs, OpenSBI and
+the SPL/FIT pair. Changes to either board's build inputs invalidate the
+common BSP. The compiler cache can still reuse unchanged objects. Rootfs
+customization and image assembly run every time.
 
 GitHub Actions builds on Ubuntu 24.04 x86_64. On Apple Silicon, the same
 Make targets run in a private Debian 13 ARM64 guest. The guest gets the
 repository history and the tracked working-tree diff on read-only media.
-It returns the selected board's files on a virtio serial port. The host
+It returns the verified files on a virtio serial port. The host
 checks the manifest and image checksum before exposing the result.
 
 The manifest records the commit, tracked patch digest, selected board,
@@ -326,10 +329,12 @@ files, the same sizes, 14 bytes and 11 seconds apart.
 
 The image needs the same treatment at a level the payload builds never reach,
 because a partition table and two filesystems carry times and identifiers of
-their own. `scripts/build-image.sh` derives all of them from the board name
+their own. `scripts/build-image.sh` derives all of them from the build target
 through `uuid5` over a reserved `.invalid` name, so the disk label, both
 partition GUIDs, the FAT volume serial, the ext4 UUID and its directory hash
-seed are one value per board on every build, and no two boards share one. sfdisk
+seed remain stable per target. Both machines use the same partition IDs for
+the universal image. Avoid attaching two copies to the same board at boot.
+sfdisk
 is given named fields rather than positional ones - the fourth positional field
 is the boot flag, and every slot sfdisk fills in itself comes out with a GUID
 generated for that run - `mkfs.vfat` is called with `--invariant` and the pinned
@@ -480,12 +485,11 @@ Closing the packaging gap needs a fixed clock around `make bindeb-pkg` (a
 `date` shim, or libfaketime) and two identical CI runs to prove it, which is why
 it is recorded here rather than assumed.
 
-`workflow_dispatch` accepts `board=all|visionfive2|mars` and `build_type=release|debug`. A `preflight` job rejects anything else before the matrix starts: `workflow_call` passes a free-form board, and an unknown value used to fall through the matrix expression to "build both boards" while every guarded step evaluated false, so the job reported success having built nothing. A release job must build each requested board in a clean output directory. A failure in one board must not publish the other board under the wrong filename.
-
-Publishing is opt-in (`publish_release` defaults to false) and the release asset
-list is generated from the files that were actually staged, not from extension
-globs, so `fail_on_unmatched_files` can be enabled without a board-specific run
-failing on the other board's patterns.
+Manual runs use one universal job. Tag releases call this same workflow.
+A manual publication requires `publish_release` and a release build. The
+manifest and SHA-256 checks determine the precise upload list. Publication
+rechecks the downloaded files, source commit, compression policy and both
+DTBs before sending any assets to GitHub Releases.
 
 ## Required validation gates
 
@@ -508,7 +512,7 @@ Before a board can be marked release-ready:
 | ---: | --- | --- |
 | 1 | research, lock, architecture | this commit |
 | 2 | profiles, source cache, host checks | both profiles parse and refs verify |
-| 3 | BSP OpenSBI/U-Boot/kernel packages | both kernels build and DTBs are distinct |
+| 3 | BSP OpenSBI/U-Boot/kernel packages | one shared kernel and two distinct DTBs |
 | 4 | Debian Trixie rootfs | apt-managed headless rootfs |
 | 5 | headless VF2/Mars images | UART/SSH/Ethernet/USB/storage |
 | 6 | DRM/HDMI/desktop | physical 1080p60 test |

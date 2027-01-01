@@ -88,7 +88,7 @@ machine-id、SSH host key、rootfs 扩容），创建账户的图形向导
 `jh7110-oobe` 在 greeter 会话里运行，写完 `/var/lib/jh7110/oobe.done` 之后才
 切到真正的登录界面；LightDM 只列出可登录账户（手动输入用户名已关闭），因此
 root 不能从图形界面登录。没有写入任何固定默认密码。没有可用图形界面时
-（或向导连续三次没做完），走 tty9 / 串口上的 `jh7110-console-setup`，
+（或向导连续三次没做完），由 greeter 请求 tty9 上的 `jh7110-console-setup`，
 详见 [首次启动](first-boot.md) 和 [设置向导](oobe.md)；`jh7110-prepare`
 可以随时重跑，重新初始化机器。
 

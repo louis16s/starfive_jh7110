@@ -19,6 +19,30 @@ verify_partuuid() {
     [[ "$actual" == "$expected" ]] || die "$device PARTUUID is '$actual', expected '$expected'"
 }
 
+# Keep a single kernel, initrd and command line for every menu choice.
+write_universal_entry() {
+    printf '\n'
+    sed -e "s|@LABEL@|$1|g" -e "s|@MENU_LABEL@|$2|g" \
+        -e "s|@FDT_DIRECTIVE@|$3|g" \
+        -e "s|@KERNEL_RELEASE@|$kernel_release|g" \
+        -e "s|@ROOT_PARTUUID@|$root_guid|g" "$template"
+}
+
+write_universal_menu() {
+    local index dtb dir="/dtbs/$kernel_release"
+    install -d -m 0755 "$boot_mount$dir/starfive"
+    printf '%s\n' 'MENU TITLE JH7110 Desktop - Debian' 'PROMPT 1' 'TIMEOUT 30' 'DEFAULT auto'
+    write_universal_entry auto 'Automatic (U-Boot fdtfile)' "FDTDIR $dir"
+    for index in "${!TARGET_BOARDS[@]}"; do
+        dtb=${KERNEL_DTBS[index]}
+        # Mainline sets fdtfile=starfive/<name>. Some older environments
+        # set just <name>. FAT cannot symlink the two names.
+        install -m 0644 "$kernel_dir/arch/riscv/boot/dts/starfive/$dtb" "$boot_mount$dir/starfive/$dtb"
+        install -m 0644 "$boot_mount$dir/starfive/$dtb" "$boot_mount$dir/$dtb"
+        write_universal_entry "${TARGET_BOARDS[index]}" "${BOARD_NAMES[index]}" "FDT $dir/starfive/$dtb"
+    done
+}
+
 write_boot_config() (
     shopt -s nocasematch
     verify_partuuid "$boot_device" "$esp_guid"
@@ -34,14 +58,18 @@ write_boot_config() (
     # mkinitramfs consults the matching config for decompressor support.
     install -m 0644 "$rootfs_dir/boot/config-$kernel_release" "$boot_mount/config-$kernel_release"
     install -m 0644 "${initrds[0]}" "$boot_mount/initrd.img-$kernel_release"
-    install -m 0644 "$kernel_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
-        "$boot_mount/dtbs/$kernel_release/$KERNEL_DTB"
+    if [[ "${BOARD_ID:-}" == universal ]]; then
+        write_universal_menu > "$boot_mount/extlinux/extlinux.conf"
+    else
+        install -m 0644 "$kernel_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
+            "$boot_mount/dtbs/$kernel_release/$KERNEL_DTB"
 
-    sed \
-        -e "s|@KERNEL_RELEASE@|$kernel_release|g" \
-        -e "s|@KERNEL_DTB@|$KERNEL_DTB|g" \
-        -e "s|@ROOT_PARTUUID@|$root_guid|g" \
-        "$template" > "$boot_mount/extlinux/extlinux.conf"
+        sed \
+            -e "s|@KERNEL_RELEASE@|$kernel_release|g" \
+            -e "s|@KERNEL_DTB@|$KERNEL_DTB|g" \
+            -e "s|@ROOT_PARTUUID@|$root_guid|g" \
+            "$template" > "$boot_mount/extlinux/extlinux.conf"
+    fi
     cat > "$root_mount/etc/fstab" <<FSTAB
 PARTUUID=$root_guid / ext4 defaults,noatime 0 1
 PARTUUID=$esp_guid /boot vfat umask=0077 0 2

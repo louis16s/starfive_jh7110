@@ -24,6 +24,7 @@ readonly STATE_DIR=/var/lib/jh7110
 readonly BOARD_CONFIG=/etc/jh7110/board.conf
 readonly DONE_FILE="$STATE_DIR/oobe.done"
 readonly ACCOUNT_TOOL=/usr/libexec/jh7110-account
+readonly SETUP_BACKEND=/usr/libexec/jh7110-oobe-backend
 
 # The console the setup is meant to appear on.  tty1 belongs to the desktop -
 # LightDM and the wizard run there - so the recovery console is tty9.
@@ -104,6 +105,10 @@ ask_user_name() {
             "User name for the desktop (the account that uses sudo):" \
             "${DEFAULT_USER:-jh7110}") || die "user name prompt cancelled"
         if "$ACCOUNT_TOOL" validate "$name" 2>/dev/null; then
+            if getent passwd "$name" >/dev/null; then
+                complain "User name in use" "Choose an unused user name."
+                continue
+            fi
             break
         fi
         complain "User name not accepted" \
@@ -126,44 +131,53 @@ ask_hostname() {
     printf '%s' "$name"
 }
 
-# An account that can use sudo is what this step is for; one already there
-# means the setup has been through this board, and asking again would only be
-# a way to lock the user out of their own files.
-existing_account() {
-    local members
-    getent group sudo >/dev/null 2>&1 || return 1
-    members=$(getent group sudo | cut -d: -f4)
-    [[ -n "$members" ]] || return 1
-    printf '%s' "${members%%,*}"
+# A power loss after useradd can leave a sudo member without a usable
+# password. Never mark setup complete or unlock a pre-existing account on
+# the strength of group membership alone.
+check_login() {
+    local name=$1 record
+    "$ACCOUNT_TOOL" check "$name" || return 1
+    record=$(passwd -S "$name") || return 1
+    [[ "$record" == "$name P "* ]]
 }
 
 setup_desktop_account() {
-    local password user_name
-    if user_name=$(existing_account); then
-        echo "Account $user_name already exists; nothing to create."
-        return 0
+    local password user_name members
+    local -a users
+    # Never switch the local desktop away when called through a serial login.
+    if [[ $(tty 2>/dev/null) == "/dev/tty$SETUP_TTY" ]]; then
+        chvt "$SETUP_TTY" || echo "Press Ctrl+Alt+F$SETUP_TTY to continue."
+    fi
+    members=$(getent group sudo | cut -d: -f4) || die "cannot read the sudo group"
+    if [[ -n "$members" ]]; then
+        IFS=, read -r -a users <<< "$members"
+        for user_name in "${users[@]}"; do
+            if check_login "$user_name"; then
+                echo "Account $user_name already exists; nothing to create."
+                return 0
+            fi
+        done
     fi
 
-    # The prompts need a console in front of somebody.  Under systemd this runs
-    # on tty9 and is brought to the front; started by hand from the serial
-    # console there is no VT to switch to, and the dialogs simply appear where
-    # the command was run.
-    if ! chvt "$SETUP_TTY" 2>/dev/null; then
-        echo "jh7110-console-setup: no virtual console to switch to; staying on this terminal"
+    # Share the graphical wizard's intent record and lock, even if the
+    # greeter or its socket is unavailable. Recheck under lock after input.
+    user_name=$("$SETUP_BACKEND" --console-pending) || die "cannot read setup state"
+    if [[ -n "$members" ]]; then
+        if [[ "$members" != "$user_name" ]] || ! "$ACCOUNT_TOOL" check "$user_name"; then
+            die "no usable administrator; resume the original setup to repair the account"
+        fi
+    elif [[ -z "$user_name" ]]; then
+        user_name=$(ask_user_name)
     fi
-
-    user_name=$(ask_user_name)
     password=$(ask_password "$user_name")
 
-    # The account tool is the one implementation of this: it validates again,
-    # adds only the groups this system actually has, and verifies what it
-    # created.  The password goes in over a pipe, never as an argument.
-    if ! printf '%s\n' "$password" | "$ACCOUNT_TOOL" create "$user_name"; then
+    if ! printf '%s\n' "$password" | "$SETUP_BACKEND" --console-create "$user_name"; then
         unset password
         die "could not create the desktop account $user_name"
     fi
     unset password
 
+    check_login "$user_name" || die "could not verify the desktop login"
     echo "Desktop account $user_name created."
 }
 
@@ -180,4 +194,4 @@ unset device_name
 # Written last: the board now has an account and a name, so the next boot can
 # go straight to the greeter.
 : > "$DONE_FILE"
-echo "Setup complete. Starting the desktop."
+echo "Setup complete. Return to the login screen or reboot."

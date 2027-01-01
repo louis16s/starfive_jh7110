@@ -8,9 +8,10 @@
 
 ~~~text
 上电
- └─ U-Boot（SPI-NOR / SD）
+ └─ U-Boot 读取 EEPROM，按 extlinux 菜单选择设备树
      └─ 内核 + initramfs，根分区 ext4
          └─ systemd
+             ├─ jh7110-board.service        按运行中的设备树选择板型信息
              ├─ jh7110-prepare.service      机器自己能做的部分（无人值守）
              ├─ jh7110-pvr.service          GPU 内核模块与固件
              ├─ NetworkManager / sshd / ...
@@ -29,6 +30,12 @@
 控制台上的交互式脚本。
 
 ## 各步骤
+
+### jh7110-board.service
+
+通用镜像每次开机都先读取 `/sys/firmware/devicetree/base/compatible` 的第一项。VisionFive 2 v1.3B 对应 `jh7110-vf2`，Milk-V Mars 对应 `jh7110-mars`。无法识别时使用 `jh7110-universal`。这一步只更新 `/etc/jh7110/board.conf` 的型号和默认名称，换板时保留原有用户和主机名。
+
+如果显示的板型与实物不符，重启并在串口菜单选择第 2 项 VisionFive 2 或第 3 项 Mars，详见[启动排查](troubleshooting.md)。
 
 ### jh7110-prepare.service
 
@@ -88,11 +95,11 @@ HDMI 显示走 DRM/KMS，不依赖它。
 
 | 现象 | 起点 |
 | --- | --- |
-| 停在 U-Boot / 显示标志不动 | 串口日志；本仓库不管启动链，见 [boot-regression.md](boot-regression.md) |
+| 停在 U-Boot / 显示标志不动 | 核对串口中实际加载的 DTB，见 [boot-regression.md](boot-regression.md) |
 | 有 LightDM 背景但没有登录界面，也没有向导 | `journalctl -b -u lightdm`，`cat /var/log/jh7110-oobe.log` |
 | 向导窗口出现但某一步失败 | 该页会显示失败步骤；`journalctl -b -u jh7110-oobe-backend` |
 | 登录界面有账户但登录后黑屏 | `journalctl -b -u lightdm`，`~/.xsession-errors`，`/var/log/lightdm/x-0.log` |
-| 没有可见屏幕（只有串口） | 在串口上 `sudo jh7110-console-setup` |
+| 没有可见屏幕（只有串口） | 已有管理员时可登录后执行 `sudo jh7110-console-setup`。新镜像需要显示器和键盘创建账户 |
 
 在任何一种情况下，能进系统就有：
 

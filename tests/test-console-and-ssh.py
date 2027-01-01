@@ -132,7 +132,7 @@ class SerialConsoleTests(unittest.TestCase):
         # systemd's getty generator is what instantiates serial-getty@ttyS0 from
         # the command line; a board whose command line says something else has a
         # getty unit nobody asked for.
-        for board in ("mars", "visionfive2"):
+        for board in ("universal", "mars", "visionfive2"):
             cmdline = read(f"board/{board}/extlinux.conf.in")
             self.assertIn("console=ttyS0,115200", cmdline, f"{board} has no serial console")
 
@@ -328,7 +328,7 @@ class WorkflowTests(unittest.TestCase):
         commands = "\n".join(str(step.get("run", "")) for step in steps)
         self.assertIn("make test", commands)
         self.assertIn("test-console-and-ssh.py", read("Makefile"))
-        self.assertIn("validate-profile.sh", commands)
+        self.assertIn("./scripts/validate-profile.sh universal", commands)
         self.assertIn("bash -n", commands)
 
     def test_preview_only_cannot_build_or_publish(self):
@@ -341,7 +341,7 @@ class WorkflowTests(unittest.TestCase):
         preview = next(step for step in steps if step.get("name") == "Upload UI previews")
         self.assertEqual(preview["if"], "inputs.preview_only")
         self.assertEqual(preview["with"]["path"], "build/previews/*/*.png")
-        env = {"BOARD": "mars", "BUILD_TYPE": "release", "PREVIEW_ONLY": "true"}
+        env = {"BOARD": "universal", "BUILD_TYPE": "release", "PREVIEW_ONLY": "true"}
         for release in ("true", "false"):
             run = subprocess.run(["bash", "-ec", steps[0]["run"]], capture_output=True,
                                  env=dict(env, PUBLISH=release))
@@ -440,7 +440,7 @@ class WorkflowTests(unittest.TestCase):
             ("build.yml", "build"),
             ("build.yml", "preflight"),
             ("release.yml", "build"),
-            ("release.yml", "release"),
+            ("build.yml", "publish"),
             ("verify-image.yml", None),
         ):
             self.assertTrue((REPO / ".github/workflows" / name).is_file(), name)

@@ -364,6 +364,97 @@ class MethodTests(unittest.TestCase):
         self.ok("FinalizeSetup")
         self.assertTrue(self.done_file.exists())
 
+    def console(self, *args, password="", **env):
+        return subprocess.run(
+            [sys.executable, str(BACKEND), *args], input=password + "\n", text=True,
+            capture_output=True, env=dict(os.environ, **env), timeout=10,
+        )
+
+    def test_console_power_loss_retries_only_the_unfinished_login(self):
+        source = (BACKEND.parent / "jh7110-console-setup").read_text()
+        logic = source[source.index("check_login()"):source.index("# The name is written by")]
+        script = r"""
+            set -Eeuo pipefail
+            SETUP_TTY=9
+            ACCOUNT_TOOL=account
+            SETUP_BACKEND=backend
+            backend() { "$PYTHON" "$BACKEND" "$@"; }
+            die() { echo "$*" >&2; exit 1; }
+            tty() { echo /dev/ttyS0; }
+            getent() { echo "sudo:x:27:$MEMBERS"; }
+            account() { [[ $1 == check && $2 == alice ]]; }
+            passwd() {
+                if [[ -f "$RESULT" ]]; then echo "$2 P 2026-01-01"
+                else echo "$2 L 2026-01-01"; fi
+            }
+            ask_user_name() { [[ -z "$MEMBERS" ]] && echo alice; }
+            ask_password() { [[ $1 == alice ]] && echo "console password"; }
+        """ + logic
+
+        def attempt(members="", fail=False):
+            env = dict(os.environ, MEMBERS=members, ACCOUNT_FAIL=str(int(fail)),
+                       RESULT=str(self.password_file), PYTHON=sys.executable, BACKEND=str(BACKEND))
+            return subprocess.run(["bash", "-c", script], text=True, capture_output=True,
+                                  env=env, timeout=10)
+
+        # chpasswd failed after useradd. Reproduce the files it left on disk.
+        self.assertNotEqual(attempt(fail=True).returncode, 0)
+        self.assertTrue(self.state()["creating_login"])
+        self.assertNotIn("console password", self.state_file.read_text())
+        with (ROOT / "etc/passwd").open("a") as entries:
+            entries.write("alice:x:1000:1000::/home/alice:/bin/bash\n")
+        write(ROOT / "etc/shadow", "alice:!:19000:0:99999:7:::\n", 0o600)
+        self.assertEqual(self.ok("GetState")["username"], "alice")
+        self.refused("CreateUser", {"username": "bob", "password": "longenough"})
+        self.assertNotEqual(attempt("bob").returncode, 0)
+        self.assertFalse(self.password_file.exists())
+        result = attempt("alice")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.password_file.read_text().strip(), "console password")
+        self.assertTrue(self.state()["user_created"])
+        self.assertFalse(self.state()["creating_login"])
+        self.assertNotIn("console password", result.stdout + result.stderr + self.state_file.read_text())
+        self.assertEqual(self.console("--console-pending").stdout, "\n")
+        self.assertNotEqual(self.console("--console-create", "alice", password="try again").returncode, 0)
+
+    def test_console_refuses_an_existing_or_relocked_account(self):
+        write(ROOT / "etc/passwd", "alice:x:1000:1000::/home/alice:/bin/bash\n")
+        write(ROOT / "etc/shadow", "alice:!:19000:0:99999:7:::\n", 0o600)
+        result = self.console("--console-create", "alice", password="try again")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertFalse(self.state_file.exists())
+        # A root-requested GUI repair of an existing account must never make
+        # this account eligible for a password reset from the recovery tty.
+        with patch.dict(os.environ, ACCOUNT_FAIL="1"):
+            self.refused("CreateUser", {"username": "alice", "password": "try again"})
+        self.assertFalse(self.state()["creating_login"])
+        self.assertEqual(self.console("--console-pending").stdout, "\n")
+        self.assertFalse(self.password_file.exists())
+
+    def test_gui_failure_can_continue_on_tty9_but_rechecks_before_writing(self):
+        with patch.dict(os.environ, ACCOUNT_FAIL="1"):
+            self.refused("CreateUser", {"username": "alice", "password": "longenough"})
+        write(ROOT / "etc/passwd", "alice:x:1000:1000::/home/alice:/bin/bash\n")
+        write(ROOT / "etc/shadow", "alice:!:19000:0:99999:7:::\n", 0o600)
+        self.assertEqual(self.console("--console-pending").stdout, "alice\n")
+        for field in ("*", "!locked", "hash", ""):
+            write(ROOT / "etc/shadow", f"alice:{field}:19000:0:99999:7:::\n", 0o600)
+            self.assertNotEqual(self.console("--console-create", "alice", password="try again").returncode, 0)
+        self.assertFalse(self.password_file.exists())
+        write(ROOT / "etc/shadow", "alice:!:19000:0:99999:7:::\n", 0o600)
+        result = self.console("--console-create", "alice", password="old name new password")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ok("GetState")["user_created"])
+
+    def test_console_refuses_finished_setup_and_never_hands_over_a_free_name(self):
+        self.assertNotEqual(self.console("--console-create", "alice", password="try again",
+                                         ACCOUNT_FAIL="1").returncode, 0)
+        self.assertEqual(self.console("--console-pending").stdout, "\n")
+        self.assertFalse(self.ok("GetState")["creating_login"])
+        write(self.done_file, "")
+        self.assertNotEqual(self.console("--console-create", "bob", password="try again").returncode, 0)
+        self.assertFalse(self.password_file.exists())
+
     def test_region_failure_then_restart_can_only_repair_the_first_account(self):
         first = {"username": "alice", "password": "longenough"}
         self.ok("CreateUser", first)
@@ -577,6 +668,18 @@ class MethodTests(unittest.TestCase):
         self.assertTrue(self.ok("GetState")["finalized"])
         self.assertTrue(self.ok("GetBoard")["board_id"] == "mars")
         self.assertTrue(self.ok("Ping")["version"] == 1)
+
+    def test_console_completion_closes_the_backend_without_a_json_state(self):
+        self.done_file.parent.mkdir(parents=True, exist_ok=True)
+        self.done_file.touch()
+        for previous in (None, '{"finalized":false}', "{"):
+            with self.subTest(previous=previous):
+                if previous is not None:
+                    self.state_file.write_text(previous)
+                self.assertTrue(self.ok("GetState")["finalized"])
+                for name in self.backend_module.MUTATING_METHODS:
+                    self.assertIn("already finished", self.refused(name, {}))
+                self.assertEqual(self.ok("Ping")["version"], 1)
 
     def test_the_done_file_holds_no_secret(self):
         self.ok("CreateUser", {"username": "jh7110", "password": "longenough"})

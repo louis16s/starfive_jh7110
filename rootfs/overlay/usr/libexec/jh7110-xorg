@@ -145,6 +145,13 @@ def main(args):
     try:
         RUN.mkdir(mode=0o755, exist_ok=True)
         RUN.chmod(0o755)
+        for arg in args:
+            if re.fullmatch(r":[0-9]+", arg):
+                # Only record the local address LightDM used for this server.
+                stamp = RUN / ("hostname-" + arg[1:])
+                stamp.write_text(os.uname().nodename + "\n")
+                stamp.chmod(0o644)
+                break
         device = display_device(args)
         if device and parent > 1 and signal.getsignal(signal.SIGUSR1) == signal.SIG_IGN:
             try:

@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
-"""Execute both workflows' release staging and verify their actual asset sets."""
+"""Exercise the shared build and tag-release staging on disk."""
 import hashlib
 import os
+import runpy
+import tarfile
+from unittest.mock import patch
 import shutil
 from pathlib import Path
 import subprocess
@@ -12,22 +15,14 @@ import yaml
 
 REPO = Path(__file__).resolve().parents[1]
 
-# Everything upload-artifact captures for one board, laid out the way
-# download-artifact restores it: an artifact keeps the paths below the least
-# common ancestor of its upload list, which is build/<board>.
-ARTIFACTS = {
-    'image/jh7110-desktop-{board}-8g.img.xz': b'compressed image',
-    'packages/linux-image-6.12_1_riscv64.deb': b'kernel package',
-    'packages/jh7110-pvr-rogue_1_riscv64.deb': b'gpu package',
-    'u-boot/u-boot.bin': b'u-boot',
-    'u-boot/u-boot.itb': b'u-boot fit',
-    'u-boot/spl/u-boot-spl.bin.normal.out': b'spl',
-    'opensbi/fw_dynamic.bin': b'opensbi',
-    'release/jh7110-{dtb}.dtb': b'dtb',
-    'build-manifest.txt': b'manifest',
-}
-BOARD_DTB = {'mars': 'milkv-mars', 'visionfive2': 'starfive-visionfive-2-v1.3b'}
-STAGING_STEPS = ("Prefix release assets by board", "Determine release assets")
+BASE = Path("build/universal")
+IMAGE = "image/jh7110-desktop-universal-8g.img.xz"
+TREES = ["jh7110-starfive-visionfive-2-v1.3b.dtb", "jh7110-milkv-mars.dtb"]
+ASSETS = [IMAGE, IMAGE + ".sha256", "packages/linux-headers-6.12.5-jh7110-universal_1_riscv64.deb",
+          "packages/jh7110-pvr-rogue_1_riscv64.deb", "packages/jh7110-pvr-mesa_1_riscv64.deb",
+          "u-boot/u-boot.itb", "u-boot/spl/u-boot-spl.bin.normal.out",
+          "opensbi/platform/generic/firmware/fw_dynamic.bin",
+          *["release/" + name for name in TREES]]
 
 
 class ReleaseAssets(unittest.TestCase):
@@ -37,39 +32,47 @@ class ReleaseAssets(unittest.TestCase):
     def step(self, job, name):
         return next(s for s in job["steps"] if s.get("name") == name)
 
-    def stage(self, root, boards):
-        """Recreate what the download-artifact steps leave on disk."""
-        for board in boards:
-            for relative, data in ARTIFACTS.items():
-                path = root / "release" / board / relative.format(board=board, dtb=BOARD_DTB[board])
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            image = root / "release" / board / "image" / f"jh7110-desktop-{board}-8g.img.xz"
-            digest = hashlib.sha256(image.read_bytes()).hexdigest()
-            image.with_name(image.name + ".sha256").write_text(f"{digest}  {image.name}\n")
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        (self.root / "scripts").mkdir()
+        shutil.copy2(REPO / "scripts/verify-universal.py", self.root / "scripts")
+        self.base = self.root / BASE
+        self.manifest = self.base / "build-manifest.txt"
+        for name in ASSETS:
+            path = self.base / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(name.encode())
+        image = self.base / IMAGE
+        image.with_name(image.name + ".sha256").write_text(
+            f"{hashlib.sha256(image.read_bytes()).hexdigest()}  {image.name}\n")
+        self.make_manifest()
 
-    def run_staging(self, job, root, env, output):
-        """Run the staging steps and return the enumerated release assets."""
-        env = dict(env, GITHUB_OUTPUT=str(output), PATH=os.environ["PATH"])
-        for name in STAGING_STEPS:
-            subprocess.run(["bash", "-Eeuo", "pipefail", "-c", self.step(job, name)["run"]],
-                           cwd=root, env=env, check=True)
-        return self.parse_output(output)
+    def make_manifest(self):
+        header = ("board=universal\nsupported_boards=visionfive2 mars\nimage_format=xz\n"
+                  "target_arch=riscv64\nbuild_type=release\nrepository_commit=test-sha\n"
+                  "repository_patch_sha256=none\nxz_preset=9e\nkernel_release=6.12.5-jh7110-universal\n"
+                  f"kernel_dtbs={' '.join(TREES)}\n\nartifacts:\n")
+        self.manifest.write_text(header + "".join(
+            f"{hashlib.sha256((self.base / name).read_bytes()).hexdigest()}  {BASE / name}\n"
+            for name in ASSETS))
 
-    @staticmethod
-    def parse_output(output):
-        """Read the files= heredoc out of a $GITHUB_OUTPUT capture."""
+    def run_step(self, job, valid):
+        name = "Determine release assets" if job == "publish" else "Verify the universal artifact set"
+        step = self.step(self.job("build.yml", job), name)
+        output = self.root / "output"
+        output.write_text("")
+        status = subprocess.run(["bash", "-euc", step["run"]], cwd=self.root,
+                                env=dict(PATH=os.environ["PATH"], GITHUB_OUTPUT=str(output),
+                                         GITHUB_SHA="test-sha"), capture_output=True, text=True)
+        self.assertEqual(status.returncode == 0, valid, status.stderr)
         lines = output.read_text().splitlines()
-        start = lines.index("files<<RELEASE_ASSETS")
-        end = lines.index("RELEASE_ASSETS", start)
-        return lines[start + 1:end]
-
-    def run_determine_step(self, job, root, env, output):
-        """Run only the enumeration step, to observe its failure modes."""
-        return subprocess.run(
-            ["bash", "-Eeuo", "pipefail", "-c", self.step(job, "Determine release assets")["run"]],
-            cwd=root, env=dict(env, GITHUB_OUTPUT=str(output), PATH=os.environ["PATH"]),
-            text=True, capture_output=True)
+        if valid:
+            self.assertEqual(lines[0], "files<<" + lines[-1])
+            self.assertEqual(lines[1:-1], sorted(str(BASE / p) for p in ASSETS + ["build-manifest.txt"]))
+        else:
+            self.assertLessEqual(len(lines), 1, "failed validation listed partial files")
 
     def test_compressed_image_roundtrip(self):
         # Run the actual packaging step against a tiny preassembled image.
@@ -96,13 +99,13 @@ class ReleaseAssets(unittest.TestCase):
                 (root / "scripts").mkdir()
                 shutil.copy2(REPO / "scripts/compress-image.sh", root / "scripts")
                 shutil.copy2(REPO / "Makefile", root)
-                image_dir = root / "build/mars/image"
+                image_dir = root / "build/universal/image"
                 image_dir.mkdir(parents=True)
-                image = image_dir / "jh7110-desktop-mars-8g.img"
+                image = image_dir / "jh7110-desktop-universal-8g.img"
                 image.write_bytes(b"header" + bytes(1024 * 1024))
                 result = subprocess.run(
                     ["bash", "-ec", runner + step["run"]], cwd=root, check=True,
-                    env=dict(PATH=os.environ["PATH"], BOARD="mars", FAST=fast,
+                    env=dict(PATH=os.environ["PATH"], BOARD="universal", FAST=fast,
                              BUILD_TYPE="release", BSP_SOURCE_DATE_EPOCH="1234"),
                     capture_output=True, text=True)
                 compressed = image.with_suffix(".img.xz")
@@ -115,17 +118,18 @@ class ReleaseAssets(unittest.TestCase):
                 subprocess.run(["sha256sum", "-c", compressed.name + ".sha256"],
                                cwd=image_dir, check=True, capture_output=True)
 
-    def test_preflight_validates_boards_before_expanding_the_matrix(self):
+    def test_preflight_allows_the_shared_target_and_legacy_all_only(self):
         job = self.job("build.yml", "preflight")
         step = self.step(job, "Validate board and build type")
         self.assertEqual(step["env"]["BOARD"], "${{ inputs.board }}")
         for event, board, publish, valid in (
                 ("workflow_call", "", "true", False),
                 ("workflow_call", " ", "false", False),
-                ("workflow_dispatch", "", "false", False),
-                ("workflow_call", "mars", "false", True),
+                ("workflow_dispatch", "", "false", True),
+                ("workflow_call", "universal", "true", True),
+                ("workflow_call", "mars", "false", False),
                 ("workflow_call", "all", "true", True),
-                ("workflow_dispatch", "visionfive2", "false", True),
+                ("workflow_dispatch", "visionfive2", "false", False),
                 ("pull_request", "", "", True),
                 ("pull_request", "", "false", False),
                 ("pull_request", "unknown", "false", False)):
@@ -136,116 +140,128 @@ class ReleaseAssets(unittest.TestCase):
                              BOARD=board, BUILD_TYPE="release", PUBLISH=publish))
                 self.assertEqual(result.returncode == 0, valid, result.stderr)
                 if valid:
-                    self.assertIn(f"building board={board or 'all'} ", result.stdout)
+                    self.assertIn("building board=universal ", result.stdout)
                 else:
                     self.assertIn("unsupported board", result.stderr)
         self.assertIn("preflight", self.job("build.yml", "build")["needs"])
 
-    def test_build_workflow_assets(self):
-        job = self.job("build.yml", "publish")
-        for board, staged in (("mars", ["mars"]), ("all", ["mars", "visionfive2"])):
-            with self.subTest(board=board), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                self.stage(root, staged)
-                assets = self.run_staging(job, root, {"BOARD": board}, root / "assets.txt")
-                self.assertTrue(assets)
-                # Every listed path is handed to the release action verbatim, so
-                # one that does not exist fails fail_on_unmatched_files.
-                for asset in assets:
-                    self.assertTrue((root / asset).is_file(), asset)
-                # One image per staged board, and no board's assets leak into a
-                # board-specific run.
-                boards = {Path(a).parts[1] for a in assets}
-                self.assertEqual(boards, set(staged))
-                self.assertEqual(sorted(a for a in assets if a.endswith(".img.xz")), sorted(
-                    f"release/{b}/image/jh7110-desktop-{b}-8g.img.xz" for b in staged))
-                # The images already carry the board in their filename; every
-                # other asset has to gain the prefix so both boards can share a
-                # single release without colliding.
-                for asset in assets:
-                    name = os.path.basename(asset)
-                    if name.endswith(".img.xz") or name.endswith(".img.xz.sha256"):
-                        continue
-                    self.assertTrue(name.startswith("jh7110-"), asset)
+    def test_preflight_rejects_conflicting_release_options(self):
+        step = self.step(self.job("build.yml", "preflight"), "Validate board and build type")
+        for mode, preview, publish, valid in (("debug", "false", "true", False),
+                                               ("release", "true", "true", False),
+                                               ("debug", "false", "false", True)):
+            with self.subTest(mode=mode, preview=preview, publish=publish):
+                result = subprocess.run(
+                    ["bash", "-ec", step["run"]], text=True, capture_output=True,
+                    env=dict(PATH=os.environ["PATH"], GITHUB_EVENT_NAME="workflow_dispatch",
+                             BOARD="", BUILD_TYPE=mode, PUBLISH=publish, PREVIEW_ONLY=preview))
+                self.assertEqual(result.returncode == 0, valid, result.stderr)
 
-    def test_build_workflow_rejects_unknown_board(self):
-        # workflow_call passes a free-form board.  It must fail here rather
-        # than reach the action with no assets and report a green job.
-        job = self.job("build.yml", "publish")
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            result = self.run_determine_step(job, root, {"BOARD": "visionfive3"}, root / "assets.txt")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("unsupported board", result.stderr)
+    def test_mac_receives_one_complete_universal_build(self):
+        receive = runpy.run_path(str(REPO / "scripts/mac-build.py"))["receive"]
+        target = Path("build/fast-123/universal")
+        for mode in ("xz", "raw"):
+            for missing in ("", "release/" + TREES[0], "u-boot/u-boot.itb", ASSETS[2]):
+                with self.subTest(mode=mode, missing=missing), tempfile.TemporaryDirectory() as tmp:
+                    root = Path(tmp)
+                    content = self.manifest.read_text().replace(str(BASE), str(target))
+                    if mode == "raw":
+                        content = content.replace("image_format=xz", "image_format=raw")
+                    header = content.split("\nartifacts:\n")[0] + "\nartifacts:\n"
+                    image = IMAGE if mode == "xz" else IMAGE.removesuffix(".xz")
+                    with tarfile.open(root / "build.tar", "w") as output:
+                        for name in ASSETS:
+                            if name == missing:
+                                continue
+                            file = target / name.replace(IMAGE, image)
+                            src = self.base / name
+                            if name == IMAGE + ".sha256":
+                                src = root / "checksum"
+                                src.write_text((self.base / name).read_text().replace(
+                                    Path(IMAGE).name, Path(image).name))
+                            output.add(src, arcname=str(file))
+                            header += f"{hashlib.sha256(src.read_bytes()).hexdigest()}  {file}\n"
+                        (root / "manifest").write_text(header)
+                        output.add(root / "manifest", arcname=str(target / "build-manifest.txt"))
+                    args = (root / "build.tar", root / "out", "universal", "fast", mode)
+                    with patch.dict(os.environ, GITHUB_SHA="test-sha"):
+                        if missing:
+                            with self.assertRaises(ValueError):
+                                receive(*args)
+                        else:
+                            self.assertEqual(receive(*args), target)
 
-    def test_build_workflow_rejects_empty_staging(self):
-        # This is the failure the strict unmatched-files check exists for.
-        job = self.job("build.yml", "publish")
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            result = self.run_determine_step(job, root, {"BOARD": "mars"}, root / "assets.txt")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("no release assets", result.stderr)
+    def test_manual_and_tag_runs_have_one_image_job_and_one_release_path(self):
+        job = self.job("build.yml", "build")
+        self.assertNotIn("strategy", job)
+        self.assertEqual(job["env"]["BOARD"], "universal")
+        upload = self.step(job, "Upload build artifacts")["with"]
+        self.assertEqual(upload["name"], "jh7110-desktop-universal-${{ env.BUILD_TYPE }}")
+        self.assertEqual(upload["path"], "${{ steps.artifacts.outputs.files }}")
+        publish = self.job("build.yml", "publish")
+        downloads = [s["with"] for s in publish["steps"] if "download-artifact" in s.get("uses", "")]
+        self.assertEqual(downloads, [{"name": "jh7110-desktop-universal-release", "path": str(BASE)}])
+        action = self.step(publish, "Publish automatic GitHub Release")["with"]
+        # A manual dispatch from a tag must not replace that tag's release.
+        for key in ("tag_name", "name"):
+            self.assertIn("github.event_name == 'push' && github.ref_type == 'tag'", action[key])
+        self.assertIn("github.ref_name", action["tag_name"])
+        self.assertIn("github.run_id", action["tag_name"])
+        self.assertEqual(action["files"], "${{ steps.patterns.outputs.files }}")
+        self.assertTrue(action["fail_on_unmatched_files"])
+        release = self.job("release.yml", "build")
+        self.assertEqual(release["uses"], "./.github/workflows/build.yml")
+        self.assertEqual(release["with"], dict(board="universal", build_type="release",
+                                                fast_build=False, publish_release=True))
 
-    def test_release_workflow_assets(self):
-        job = self.job("release.yml", "release")
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            self.stage(root, ["mars", "visionfive2"])
-            assets = self.run_staging(job, root, {}, root / "assets.txt")
-            self.assertTrue(assets)
-            for asset in assets:
-                self.assertTrue((root / asset).is_file(), asset)
-            # A tag release always builds both boards, and both must be there.
-            self.assertEqual({Path(a).parts[1] for a in assets}, {"mars", "visionfive2"})
+    def test_upload_and_download_verify_all_files(self):
+        self.run_step("build", True)
+        self.run_step("publish", True)
 
-    def test_release_workflow_rejects_empty_staging(self):
-        job = self.job("release.yml", "release")
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            result = self.run_determine_step(job, root, {}, root / "assets.txt")
-            self.assertNotEqual(result.returncode, 0)
-            self.assertIn("no release assets", result.stderr)
+    def test_every_artifact_must_exist_and_match(self):
+        for name in ASSETS + ["build-manifest.txt"]:
+            with self.subTest(asset=name):
+                path = self.base / name
+                data = path.read_bytes()
+                path.unlink()
+                self.run_step("publish", False)
+                path.write_bytes(b"bad")
+                self.run_step("build", False)
+                path.write_bytes(data)
 
-    def test_both_board_releases_require_both_images_and_correct_digests(self):
-        for workflow, job in (("build.yml", "publish"), ("release.yml", "release")):
-            with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                self.stage(root, ["mars"])
-                check = lambda: self.run_determine_step(self.job(workflow, job), root,
-                                                        {"BOARD": "all"}, root / "assets.txt")
-                self.assertNotEqual(check().returncode, 0)
-                self.stage(root, ["visionfive2"])
-                image = next((root / "release/mars/image").glob("*.img.xz"))
-                image.write_bytes(b"truncated image")
-                self.assertNotEqual(check().returncode, 0)
+    def test_one_unambiguous_image_and_no_other_board_or_build_files(self):
+        for name in ("image/second.img.xz", "release/other.dtb", "packages/linux-libc-dev.deb",
+                     "u-boot/u-boot.img", "packages/linux-image.deb"):
+            with self.subTest(extra=name):
+                path = self.base / name
+                path.write_bytes(b"unexpected")
+                self.run_step("publish", False)
+                path.unlink()
 
-    def test_checksum_sidecars_stay_paired(self):
-        # The prefixing step renames the manifest, DTB and bootloader assets.
-        # The image and its checksum must survive untouched: the sidecar is what
-        # a flashed card is verified against.
-        for workflow, job_name, boards in (("build.yml", "publish", ["mars"]),
-                                           ("release.yml", "release", ["mars", "visionfive2"])):
-            with self.subTest(workflow=workflow), tempfile.TemporaryDirectory() as temporary:
-                root = Path(temporary)
-                self.stage(root, boards)
-                assets = self.run_staging(self.job(workflow, job_name), root, {"BOARD": "mars" if len(boards) == 1 else "all"},
-                                          root / "assets.txt")
-                checksums = [a for a in assets if a.endswith(".sha256")]
-                self.assertEqual(len(checksums), len(boards), workflow)
-                for checksum in checksums:
-                    expected, name = (root / checksum).read_text().split()
-                    image = (root / checksum).parent / name
-                    self.assertTrue(image.is_file(), image)
-                    self.assertEqual(hashlib.sha256(image.read_bytes()).hexdigest(), expected)
+    def test_recomputed_manifest_cannot_hide_wrong_checksum(self):
+        (self.base / (IMAGE + ".sha256")).write_text("0" * 64 + "  wrong.img.xz\n")
+        self.make_manifest()
+        self.run_step("publish", False)
 
-    def test_workflows_agree_on_the_prefixing_rule(self):
-        # Two copies of the same staging logic is a bug waiting to happen, so
-        # at least pin them to identical behaviour on the same input.
-        build = self.job("build.yml", "publish")
-        release = self.job("release.yml", "release")
-        self.assertEqual(self.step(build, "Prefix release assets by board")["run"],
-                         self.step(release, "Prefix release assets by board")["run"])
+    def test_release_rejects_wrong_build_or_incomplete_manifest(self):
+        clean = self.manifest.read_text()
+        for before, after in (("9e", "1"), ("test-sha", "old"), ("none", "edited"),
+                              ("release", "debug"), ("board=universal", "board=mars"),
+                              ("visionfive2 mars", "mars"), ("-universal\n", "-visionfive2\n"),
+                              ("riscv64", "amd64"), (TREES[0], TREES[1]), ("artifacts:", "files:")):
+            with self.subTest(field=before):
+                self.manifest.write_text(clean.replace(before, after, 1))
+                self.run_step("publish", False)
+        for listing in (clean.rsplit("\n", 2)[0], clean + clean.splitlines()[-1] + "\n",
+                        clean.replace("build/universal/", "build/universal/../", 1)):
+            self.manifest.write_text(listing)
+            self.run_step("publish", False)
+
+    def test_fast_and_debug_artifacts_can_be_uploaded_but_never_published(self):
+        self.manifest.write_text(self.manifest.read_text().replace("9e", "1", 1)
+                                 .replace("build_type=release", "build_type=debug"))
+        self.run_step("build", True)
+        self.run_step("publish", False)
 
 
 if __name__ == "__main__":

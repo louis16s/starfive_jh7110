@@ -1,0 +1,27 @@
+#!/bin/sh
+# LightDM remembers the local hostname from X server startup. After a
+# first-run rename, the next client needs the same local display record
+# under the new name. Run in the greeter and the user's own Xsession.
+(
+    case "${DISPLAY:-}" in :[0-9]*) ;; *) exit 0 ;; esac
+    number=${DISPLAY#:}
+    case "$number" in
+        *.*) case "${number#*.}" in ''|*[!0-9]*) exit 0 ;; esac ;;
+    esac
+    number=${number%%.*}
+    case "$number" in ''|*[!0-9]*) exit 0 ;; esac
+
+    file=/run/jh7110-xorg/hostname-"$number"
+    [ -r "$file" ] || exit 0
+    IFS= read -r before < "$file" || exit 0
+    case "$before" in ''|*[!a-zA-Z0-9.-]*|-*) exit 0 ;; esac
+    [ "$before" != "$(hostname)" ] || exit 0
+    # Only this process owner's Xauthority and this local display. Keep the
+    # record in pipes. No cookies in arguments, logs or intermediate files.
+    xauth -i list "$before/unix:$number" 2>/dev/null |
+        awk -v display="$number" '
+            NF == 3 && $2 == "MIT-MAGIC-COOKIE-1" && length($3) == 32 && $3 ~ /^[0-9a-fA-F]+$/ {
+                print "add :" display, $2, $3
+            }
+        ' | xauth -q source - >/dev/null 2>&1
+) || :

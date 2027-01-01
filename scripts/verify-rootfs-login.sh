@@ -53,6 +53,8 @@ require() {
 # than of "installing Debian" - and a rootfs with agetty and no login is a board
 # that prints its boot log to the serial port and never offers a prompt.
 require bin/login executable
+require usr/bin/xauth executable
+require etc/X11/Xsession.d/15jh7110-local-display
 require etc/pam.d/login
 agetty_path=
 for candidate in sbin/agetty usr/sbin/agetty; do
@@ -118,8 +120,21 @@ for host_key in "$rootfs"/etc/ssh/ssh_host_*; do
     fi
 done
 
-# The board's own name, and only its own: the two boards share this tree, and
-# the profile is the only thing that decides which one an image is.
+if [[ "$board" == universal ]]; then
+    require usr/libexec/jh7110-board executable
+    require etc/systemd/system/multi-user.target.wants/jh7110-board.service
+    require usr/share/jh7110/boards/universal.conf
+    for index in "${!TARGET_BOARDS[@]}"; do
+        target=${TARGET_BOARDS[index]}
+        config="$rootfs/usr/share/jh7110/boards/$target.conf"
+        if ! grep -Fqx "BOARD_ID=$target" "$config" ||
+           ! grep -Fqx "DT_COMPATIBLE=${KERNEL_COMPATIBLES[index]}" "$config"; then
+            echo "verify-rootfs-login: invalid runtime identity for $target" >&2
+            failures=$((failures + 1))
+        fi
+    done
+fi
+
 if [[ "$(head -n 1 "$rootfs/etc/hostname" 2>/dev/null || true)" != "$DEFAULT_HOSTNAME" ]]; then
     echo "verify-rootfs-login: /etc/hostname is not $DEFAULT_HOSTNAME" >&2
     failures=$((failures + 1))
@@ -130,15 +145,13 @@ if ! awk -v name="$DEFAULT_HOSTNAME" \
     echo "verify-rootfs-login: /etc/hosts does not resolve $DEFAULT_HOSTNAME" >&2
     failures=$((failures + 1))
 fi
-if [[ "$DEFAULT_HOSTNAME" == jh7110-mars ]]; then
-    other_hostname=jh7110-vf2
-else
-    other_hostname=jh7110-mars
-fi
-if grep -q "$other_hostname" "$rootfs/etc/hostname" "$rootfs/etc/hosts" 2>/dev/null; then
-    echo "verify-rootfs-login: this rootfs carries the other board's name: $other_hostname" >&2
-    failures=$((failures + 1))
-fi
+for other_hostname in jh7110-mars jh7110-vf2; do
+    [[ "$other_hostname" != "$DEFAULT_HOSTNAME" ]] || continue
+    if grep -q "$other_hostname" "$rootfs/etc/hostname" "$rootfs/etc/hosts" 2>/dev/null; then
+        echo "verify-rootfs-login: this rootfs carries the other board's name: $other_hostname" >&2
+        failures=$((failures + 1))
+    fi
+done
 
 if (( failures > 0 )); then
     die "$failures check(s) failed for board $board"

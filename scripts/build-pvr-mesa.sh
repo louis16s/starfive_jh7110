@@ -7,8 +7,8 @@ cd "$REPO_ROOT"
 source configs/common.conf
 case "${1:-}" in
     '') out="$PWD/$OUTPUT_ROOT/pvr-mesa" ;;
-    mars|visionfive2) out="$PWD/$OUTPUT_ROOT/$1/packages" ;;
-    *) echo "usage: $0 [mars|visionfive2]" >&2; exit 2 ;;
+    universal|mars|visionfive2) out="$PWD/$OUTPUT_ROOT/$1/packages" ;;
+    *) echo "usage: $0 [universal|mars|visionfive2]" >&2; exit 2 ;;
 esac
 source scripts/lib/build-timestamps.sh
 pin_build_timestamps

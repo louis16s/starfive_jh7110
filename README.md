@@ -1,30 +1,32 @@
 # jh7110-desktop
 
-面向 StarFive JH7110 的 Debian riscv64 桌面镜像工程，当前支持：
-
-- StarFive VisionFive 2 8GB：visionfive2
-- Milk-V Mars 8GB：mars
-
-两块板共用 Debian Trixie riscv64 rootfs、软件包清单和构建流程，但分别使用自己的 DTB、U-Boot/启动配置、存储布局和板级参数。Mars 不会复用 VisionFive 2 的 DTB。
+一份 Debian Trixie riscv64 桌面镜像，适用于 **StarFive VisionFive 2 v1.3B 8GB** 和 **Milk-V Mars 8GB**。两块板使用同一套 SPL、OpenSBI、U-Boot、内核和根文件系统，启动时按板型加载设备树。4GB 版本、VisionFive 2 v1.2A 和 Mars CM 尚未适配。
 
 ## 快速开始
 
-Linux 请先按[构建说明](docs/build.md)安装依赖。Apple 芯片的 Mac 安装好 Xcode 命令行工具后，运行 `brew install qemu cdrtools`。两种主机使用相同的命令，板型可选 `mars` 或 `visionfive2`。
+1. 在 [GitHub Actions](https://github.com/louis16s/starfive_jh7110/actions/workflows/build.yml) 打开一次成功的 `main` 镜像构建，下载 **jh7110-desktop-universal-release**。旧版的 `visionfive2` 和 `mars` 下载包各自只支持对应板型。
+2. [解压并校验](#下载与校验)后，将 `image/jh7110-desktop-universal-8g.img.xz` [写入 TF 卡](#烧录到-tf-卡)。两块板使用同一份镜像，通常不需要刷 SPI-NOR。
+3. 使用默认的自动选板启动。旧固件选错板型时，在[串口启动菜单](#启动和桌面)选 **2**（VisionFive 2 v1.3B）或 **3**（Mars）。
+4. 接好 HDMI 和键盘，按[首次启动向导](docs/first-boot.md)创建管理员账户。接入网线后自动获取地址，向导完成页会在启用 SSH 且已联网时显示登录命令。
+
+## 自行构建
+
+Linux 请先按[构建说明](docs/build.md)安装依赖。Apple 芯片的 Mac 安装好 Xcode 命令行工具后，运行 `brew install qemu cdrtools`。两种主机默认都构建通用镜像。
 
 | 目的 | 命令 | 输出 |
 | --- | --- | --- |
-| 查看首次设置和板卡菜单 | `make BOARD=mars preview` | 三种屏幕尺寸的 PNG，无需内核和 root 权限 |
-| 本地写卡 | `make BOARD=mars fast IMAGE_FORMAT=raw` | 校验过的 `.img` 和 SHA-256，省去压缩 |
-| 打包分享 | `make BOARD=mars fast` | `.img.xz` 和 SHA-256 |
-| 依次构建两块板 | `./build.sh all fast` | 两套板级产物，复用同一份 Debian 基础系统 |
+| 查看首次设置和板卡菜单 | `make preview` | 三种屏幕尺寸的 PNG，无需内核和 root 权限 |
+| 本地写卡 | `make fast IMAGE_FORMAT=raw` | 校验过的 `.img` 和 SHA-256，省去压缩 |
+| 打包分享 | `make fast` | `.img.xz` 和 SHA-256 |
+| 检查板型 | `make profile` | 两块板的硬件配置和设备树映射 |
 
 只改界面时先用 `preview`，打开 `build/previews/<board>/` 即可看图。首次生成镜像需要下载锁定的 Debian 软件包并编译内核。Linux 保留 `cache/` 和 `sources/` 即可复用缓存。
 
-在 Mac 上，构建脚本会自动准备一台 Debian 13 虚拟机，编译缓存保存在 `cache/macos-arm64-v1/`。无需在 Mac 上执行 sudo 或配置 SSH。使用本地 HTTP 代理时，可以运行 `JH7110_PROXY_PORT=10808 make BOARD=mars fast IMAGE_FORMAT=raw`。设为 `0` 可关闭代理。构建会包括已跟踪文件的本地修改。首次加入的新文件请先执行 `git add -N -- 文件路径`。
+在 Mac 上，构建脚本会自动准备一台 Debian 13 虚拟机，编译缓存保存在 `cache/macos-arm64-v1/`。无需在 Mac 上执行 sudo 或配置 SSH。使用本地 HTTP 代理时，可以运行 `JH7110_PROXY_PORT=10808 make fast IMAGE_FORMAT=raw`。设为 `0` 可关闭代理。构建会包括已跟踪文件的本地修改。首次加入的新文件请先执行 `git add -N -- 文件路径`。
 
-GitHub Actions 的 **Build JH7110 Desktop** 支持勾选 `preview_only`，仅运行预检并上传 `jh7110-setup-previews`，不生成镜像。生成镜像时默认勾选 `fast_build`。仅调整桌面、登录界面或运行时软件源后，缓存命中即可跳过 Debian 引导安装和内核、OpenSBI、U-Boot 编译。每次都会重新配置板型、安装驱动、检查登录所需组件并生成镜像。标签发布和 `publish_release` 始终走完整构建。
+在 GitHub Actions 选择 **Build JH7110 Desktop → Run workflow**，分支选 `main`，保留默认的 `release` 和 `fast_build`。每次只构建一份通用镜像，无需选板。仅检查界面时可以勾选 `preview_only`，此时只上传 `jh7110-setup-previews`。仅调整桌面、登录界面或运行时软件源后，缓存命中即可跳过 Debian 引导安装和内核、OpenSBI、U-Boot 编译。每次都会重新配置板型、安装驱动、检查登录所需组件并生成镜像。标签发布和 `publish_release` 始终走完整构建。
 
-本地每次输出到新的 `build/fast-*/<board>/`，镜像和 SHA-256 位于 `image/`。镜像使用 XFCE、LightDM、Firefox ESR 中文版、Fcitx 5 拼音、PipeWire、NetworkManager 和 PowerVR 运行库。HDMI 热插拔、GPU 加速、媒体编解码和实体外设仍需在两块板上分别验收。
+`./build.sh all fast` 和 `./build.sh universal fast` 都只编译一次。本地每次输出到新的 `build/fast-*/universal/`，镜像和 SHA-256 位于 `image/`。镜像使用 XFCE、LightDM、Firefox ESR 中文版、Fcitx 5 拼音、PipeWire、NetworkManager 和 PowerVR 运行库。HDMI 热插拔、GPU 加速、媒体编解码和实体外设仍需在两块板上分别验收。
 
 历史上 build-36 的根文件系统 `/lib` 链接被内核包解包破坏，缺少运行时 ELF 加载器，
 那个镜像不能作为可启动版本使用；修复过程见 [启动排查](docs/boot-regression.md)。
@@ -76,14 +78,15 @@ rootfs 扩容、硬件报告），它最多运行 5 分钟，失败也不会阻�
 `jh7110-oobe-backend`（root），后端只有一张固定的方法表，没有「执行任意命令」
 这一类。完整路径见 [首次启动](docs/first-boot.md)，向导设计见 [设置向导](docs/oobe.md)。
 
-图形界面跑不起来（没有 GTK、没有显示器、只有串口）时，退到控制台恢复路径：
+向导无法启动时，greeter 会尝试打开 tty9。连接显示器和键盘，按 **Ctrl+Alt+F9** 可进入控制台设置。
+全新镜像没有可登录账户，单接串口只能看启动日志和登录提示。以下恢复命令需要已有管理员登录。
 
 ~~~sh
 sudo systemctl start jh7110-console-setup     # 切到 tty9
 sudo jh7110-console-setup                     # 就在当前终端（串口）
 ~~~
 
-它**不启用**，也不在启动路径里，所以不会拖慢任何东西。
+控制台只在需要时启动。首次创建账户时若在写入密码前掉电，重新进入向导或 tty9 可继续为原用户名设置密码。已有可登录的管理员时，tty9 会跳过账户创建。
 
 账户的创建、修复和校验只有一份实现，向导、控制台恢复和人工恢复都用它：
 
@@ -153,7 +156,7 @@ SSH        开启，root 登录始终拒绝
 完成后输入框立刻清空。输入框默认隐藏密码，也可点击「显示密码」检查输入。
 用户名默认填入板级建议值。显示名称留空时，向导自动使用最终选定的用户名。
 
-没有显示器、没有 GTK、只有串口时走控制台设置（whiptail 界面，提示是英文的）：
+控制台设置使用英文 whiptail 界面。
 默认账户名同样取自板级 `DEFAULT_USER`，设备名默认值取自板级 `DEFAULT_HOSTNAME`，
 它会先补跑一次机器准备（`jh7110-prepare`），再依次问账户名、两遍密码和设备名，
 最后同样写完成标记。它和图形向导共用同一份账户实现和同一份校验规则。
@@ -252,46 +255,58 @@ Python 虚拟环境里的 pip 默认读取 `/etc/pip.conf` 中的清华 PyPI 镜
 
 ## 下载与校验
 
-从 GitHub Actions 的成功运行中下载对应 Artifact，解压后校验：
+登录 GitHub 后，从成功构建页面的 **Artifacts** 下载 `jh7110-desktop-universal-release.zip`。在存放 ZIP 的空目录中打开 Bash 或 zsh。以下命令适用于 macOS 和 Linux，运行后仍停留在原目录。
 
 ~~~sh
-unzip jh7110-desktop-mars-release.zip
-cd image
-sha256sum -c jh7110-desktop-mars-8g.img.xz.sha256
+(
+  set -e
+  unzip jh7110-desktop-universal-release.zip
+  cd image
+  if command -v sha256sum >/dev/null; then
+    sha256sum -c jh7110-desktop-universal-8g.img.xz.sha256
+  else
+    shasum -a 256 -c jh7110-desktop-universal-8g.img.xz.sha256
+  fi
+)
 ~~~
 
-快速构建使用多线程 XZ 级别 1。完整构建和正式发布使用单线程 XZ 级别 9e，压缩耗时更长，解压后的镜像大小相同。每块板的镜像、校验文件、内核包、U-Boot 和 DTB 打包在同一个 Artifact 中。
-
-VisionFive 2 使用 jh7110-desktop-vf2-8g.img.xz，Mars 使用 jh7110-desktop-mars-8g.img.xz。不要把 VisionFive 2 镜像刷到 Mars，也不要把 Mars 镜像刷到 VisionFive 2。
+确认输出 `jh7110-desktop-universal-8g.img.xz: OK` 后再写卡。下载包共 11 个文件，包含一份镜像、SHA-256、构建清单、两份设备树、SPL、OpenSBI、U-Boot、内核头文件和两个 GPU 软件包。快速构建使用多线程 XZ 级别 1，完整构建和标签发布使用单线程 XZ 级别 9e。
 
 ## 烧录到 TF 卡
 
-烧录会清空目标设备。先确认设备号，绝对不要凭磁盘名称猜测：
+**写卡将清空目标磁盘。** 请确认容量和设备号，卸载卡上已挂载的分区，选择整张卡。以下命令直接读取刚刚校验的文件，需要安装 `xz`。请在上一步的目录中执行。
+
+### macOS
+
+用 `diskutil list external physical` 确认目标，把下方的 `diskN` 替换成卡的实际编号（例如 `disk4`）。
 
 ~~~sh
-diskutil list                 # macOS
-lsblk -o NAME,SIZE,MODEL      # Linux
+(
+  set -eo pipefail
+  disk=diskN
+  test -b "/dev/$disk"
+  diskutil unmountDisk "/dev/$disk"
+  xz -dc image/jh7110-desktop-universal-8g.img.xz | sudo dd of="/dev/r$disk" bs=4m
+  sync
+  diskutil eject "/dev/$disk"
+)
 ~~~
 
-macOS 示例，假设目标盘已经确认是 /dev/disk4：
+### Linux
+
+用 `lsblk -o NAME,SIZE,MODEL,MOUNTPOINTS` 确认目标，卸载卡上已挂载的分区，把 `/dev/sdX` 替换为卡的实际设备路径。
 
 ~~~sh
-diskutil unmountDisk /dev/disk4
-unzip -p jh7110-desktop-mars-release.zip image/jh7110-desktop-mars-8g.img.xz \
-  | xz -dc \
-  | sudo dd of=/dev/rdisk4 bs=4m
-sync
-diskutil eject /dev/disk4
+(
+  set -eo pipefail
+  disk=/dev/sdX
+  test -b "$disk"
+  xz -dc image/jh7110-desktop-universal-8g.img.xz | sudo dd of="$disk" bs=4M status=progress conv=fsync
+  sync
+)
 ~~~
 
-Linux 示例，假设目标盘已经确认是 /dev/sdX：
-
-~~~sh
-unzip -p jh7110-desktop-mars-release.zip image/jh7110-desktop-mars-8g.img.xz \
-  | xz -dc \
-  | sudo dd of=/dev/sdX bs=4M status=progress conv=fsync
-sync
-~~~
+如果解压或写卡出错，请先检查下载文件和存储卡，再重新写入。同一块板启动时请只接一份通用镜像，TF 卡和 eMMC 上的副本使用相同的分区标识，可能导致挂载错误的根分区。给多台板子写卡时请分别使用原始镜像，避免复制首次启动生成的机器标识和 SSH 主机密钥。
 
 镜像采用 GPT，包含 FAT32 启动分区和 ext4 根分区。当前镜像大小下限为 3.5 GiB，增加软件后会自动留出空间。首次启动时 `jh7110-prepare.service` 使用 growpart 和 resize2fs 将根分区及 ext4 文件系统扩展到目标 TF 卡的最大可用空间。完成后可用以下命令检查扩容和准备状态。
 
@@ -304,24 +319,16 @@ cat /var/lib/jh7110/hardware-report.txt
 
 ## 启动和桌面
 
-U-Boot、OpenSBI 和板级启动介质配置必须按板型区分。当前配置使用：
+通用镜像使用 FAT32 分区的 `/extlinux/extlinux.conf`。正常情况下无需重刷 SPI-NOR。仓库锁定的 [U-Boot](https://github.com/u-boot/u-boot/blob/ece349ade2973e220f524ce59e59711cc919263f/board/starfive/visionfive2/starfive_visionfive2.c#L40-L95) 在 `fdtfile` 未设置时读取 EEPROM。串口菜单等待 3 秒，默认选第 1 项自动加载。旧固件、EEPROM 读取失败或手工固定了错误的 `fdtfile` 时，在菜单输入相应数字并回车。
 
-- VisionFive 2：jh7110-starfive-visionfive-2-v1.3b.dtb
-- Mars：jh7110-milkv-mars.dtb
-- 启动方式：OpenSBI + U-Boot + extlinux.conf
-- /boot：内核、initrd、DTB 和 extlinux 配置
+| 启动项 | 设备树 | 首次设置默认主机名 |
+| --- | --- | --- |
+| 2 · VisionFive 2 v1.3B | `starfive/jh7110-starfive-visionfive-2-v1.3b.dtb` | `jh7110-vf2` |
+| 3 · Milk-V Mars | `starfive/jh7110-milkv-mars.dtb` | `jh7110-mars` |
 
-如果 Mars 的 SPI-NOR 已经写入正确的 Mars SPL/FIT，且 U-Boot 环境保存为从
-`mmc 1:1` 读取 `/extlinux/extlinux.conf`，以后只更新 TF/eMMC 镜像通常不需要
-再次刷 U-Boot。只有 SPI-NOR 损坏、环境被清空、启动协议或分区布局改变，或明确
-要升级 bootloader 时，才需要按板型重新刷写对应的 SPL 与 FIT payload。
+请在串口核对实际加载的 DTB。固件跳过菜单时，先[检查 U-Boot 环境变量](docs/troubleshooting.md#通用镜像启动后板型不对或没有-hdmi-输出)，也可在 FAT 分区把 `DEFAULT auto` 改成 `DEFAULT visionfive2` 或 `DEFAULT mars`。换板前恢复 `DEFAULT auto`。启动后用 `jh7110-info` 核对板型和内核版本。系统按已加载的设备树更新板型，保留用户设置的主机名和账户。Linux 显示的板型取决于固件是否选对设备树。
 
-启动介质、SPI-NOR 写入、UART 接线和板级差异请参阅
-[构建与启动文档](docs/build.md)、[架构说明](docs/architecture.md)、
-[研究记录](docs/research.md) 和 [图形说明](docs/graphics.md)。Mars 的 SPI-NOR
-必须使用成对的 SPL 与 FIT payload：SPL 写入 `0x0`，`u-boot.itb` 写入
-`0x100000`；不要把同目录的 `u-boot.img` 当作第二阶段 payload。刷写前先通过
-串口确认板型和 U-Boot 环境，不要把 VisionFive 2 的 bootloader 或 DTB 写入 Mars。
+确需升级 SPI-NOR 时，使用同一次通用构建的 `u-boot/spl/u-boot-spl.bin.normal.out` 和 `u-boot/u-boot.itb`。写卡无需将这两个文件拼入镜像。先确认串口可用并查看[构建与启动说明](docs/build.md)。板厂提供的其他版本不能据此跨板混用。
 
 ## HDMI、GPU 和 VPU 状态
 
@@ -348,7 +355,7 @@ jh7110-gpu vulkan
 jh7110-gpu opencl
 ~~~
 
-两板镜像均预装 `jh7110-pvr-mesa`。LightDM 默认探测 PowerVR，通过 GBM 显示缓冲绘制、像素回读和 Xorg 日志检查后启用 glamor。探测失败、启动超时或 Xorg 未确认加速时，自动回到软件显示。用 `jh7110-info` 查看状态，`jh7110-gpu egl` 测试离屏渲染。普通 GLX 应用仍使用系统 Mesa。详见[实板验收与关闭加速](docs/graphics.md)。
+通用镜像预装 `jh7110-pvr-mesa`。LightDM 默认探测 PowerVR，通过 GBM 显示缓冲绘制、像素回读和 Xorg 日志检查后启用 glamor。探测失败、启动超时或 Xorg 未确认加速时，自动回到软件显示。用 `jh7110-info` 查看状态，`jh7110-gpu egl` 测试离屏渲染。普通 GLX 应用仍使用系统 Mesa。详见[实板验收与关闭加速](docs/graphics.md)。
 
 ## 构建
 
@@ -357,16 +364,13 @@ jh7110-gpu opencl
 以下完整构建和检查命令在 Linux 上运行，推荐 Ubuntu 24.04 x86_64。需要 mmdebstrap、QEMU riscv64 用户态、riscv64 交叉编译器、dtc、dpkg-deb 和常用构建工具。
 
 ~~~sh
-./build.sh visionfive2 check
-./build.sh mars check
-make BOARD=visionfive2 fast
-make BOARD=mars fast
+make check
+make fast
 ~~~
 
-源码版本固定在 sources.lock，不得使用 floating branch 或未锁定的 HEAD。
-GitHub Actions 支持 workflow_dispatch，可选择 visionfive2、mars 或 all，
-并上传镜像、内核 deb、GPU deb、SHA256、manifest 和构建信息。单独构建
-GPU 包可执行 `make BOARD=mars gpu-package`。
+源码版本固定在 `sources.lock`。GitHub Actions 手动运行和标签发布都只构建一套[通用产物](#下载与校验)。组装镜像用的 `linux-image` 包保留在 Linux 构建目录中。FAT32 的 `/boot` 无法创建 dpkg 备份硬链接，请勿直接用 `dpkg -i` 在此镜像上重装内核。
+
+单独调试可用 `make BOARD=visionfive2 profile`、`make BOARD=mars preview` 或 `make gpu-package`。
 
 ## 诊断和测试
 
@@ -394,7 +398,7 @@ jh7110-welcome         # 桌面里的板卡说明（应用菜单 → JH7110 板�
 - docs/oobe.md：图形设置向导、权限模型和 tty9 恢复路径
 - docs/troubleshooting.md：按现象排查
 - docs/research.md：官方来源、版本、许可证和风险
-- docs/architecture.md：构建图和板级分离原则
+- docs/architecture.md：通用构建流程和板级差异
 - docs/build.md：本地构建和 CI
 - docs/graphics.md：HDMI/DRM/GPU 当前状态
 - docs/boot-regression.md：启动链回归记录
@@ -405,7 +409,7 @@ jh7110-welcome         # 桌面里的板卡说明（应用菜单 → JH7110 板�
 
 ## 已知限制
 
-1. 桌面账户必须在首次启动时创建。正常路径是 HDMI 上的图形向导；没有可用图形界面时，串口或 tty9 上用 `jh7110-console-setup` 做同样的最小设置，详见 [首次启动](docs/first-boot.md)。启动异常见 [HDMI 启动排查](docs/boot-regression.md)。
+1. 桌面账户必须在首次启动时创建。正常路径是 HDMI 上的图形向导；图形向导不可用时，可以用 greeter 请求的 tty9 完成最小设置。纯串口首次创建账户暂不支持，详见 [首次启动](docs/first-boot.md)。启动异常见 [HDMI 启动排查](docs/boot-regression.md)。
 2. PVR 包已纳入构建，但 HDMI、Wayland、Vulkan、VPU、音频和 USB 键鼠仍需真实硬件验收。
 3. Mars 的 NVMe 默认按能力矩阵报告为 SKIP，不能套用 VisionFive 2 的 NVMe 结论。
 4. Chromium 暂未提供官方 riscv64 Trixie 安装包。

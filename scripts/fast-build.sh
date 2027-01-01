@@ -4,8 +4,8 @@
 set -Eeuo pipefail
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 case "${1:-}" in
-    mars|visionfive2) board=$1 ;;
-    *) echo "usage: $0 {mars|visionfive2}" >&2; exit 2 ;;
+    universal|mars|visionfive2) board=$1 ;;
+    *) echo "usage: $0 {universal|mars|visionfive2}" >&2; exit 2 ;;
 esac
 export BOARD="$board"
 image_format=${IMAGE_FORMAT:-xz}
@@ -65,4 +65,7 @@ if [[ -z "$threads" ]]; then
 fi
 as_root compress IMAGE_FORMAT="$image_format" XZ_THREADS="$threads" XZ_PRESET="$preset"
 as_root manifest IMAGE_FORMAT="$image_format" XZ_PRESET="$preset"
+if [[ "$board" == universal ]]; then
+    python3 scripts/verify-universal.py "$output/$board" --image-format "$image_format"
+fi
 printf 'Image and SHA-256: %s/%s/image/\n' "$output" "$board"

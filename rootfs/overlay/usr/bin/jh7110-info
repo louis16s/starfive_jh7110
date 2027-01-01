@@ -59,9 +59,8 @@ printf 'kernel release: %s\n' "$(uname -r)"
 printf '\n[Identity]\n'
 print_value "$DT/model" 'model'
 print_value "$DT/compatible" 'compatible'
-# Board identity comes from the DT, not from a default: a Mars DTB booted on a
-# VisionFive 2 must not be reported as a Mars, and the compatible strings above
-# are what a bug report has to be judged on.
+# The universal profile reflects the loaded DT. These values cannot independently
+# identify the physical board if firmware selected the wrong device tree.
 board_id=unconfigured
 if [[ -r /etc/jh7110/board.conf ]]; then
     board_id=$(bash -c 'source /etc/jh7110/board.conf >/dev/null 2>&1; printf %s "${BOARD_ID:-unconfigured}"')

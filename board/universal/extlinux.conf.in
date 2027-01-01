@@ -1,0 +1,6 @@
+LABEL @LABEL@
+    MENU LABEL @MENU_LABEL@
+    LINUX /vmlinuz-@KERNEL_RELEASE@
+    INITRD /initrd.img-@KERNEL_RELEASE@
+    @FDT_DIRECTIVE@
+    APPEND root=PARTUUID=@ROOT_PARTUUID@ rw rootwait console=tty0 console=ttyS0,115200 earlycon=sbi fbcon=nodefer

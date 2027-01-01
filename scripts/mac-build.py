@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 import os
 import platform
 import re
+import runpy
 import shutil
 import subprocess
 import sys
@@ -23,7 +24,7 @@ BUILD = ROOT / "build"
 BASE = "debian-13-genericcloud-arm64-20261217-2695.qcow2"
 URL = "https://cloud.debian.org/images/cloud/trixie/20261217-2695/" + BASE
 SHA256 = "8027754de5a5838fbc511e142a4f9727e9477e77e61c531e52e29d6276c34ea9"
-BOARD = ("mars", "visionfive2")
+BOARD = ("universal", "mars", "visionfive2")
 PREVIEW_PAGES = ("welcome", "network", "hostname", "user", "mismatch", "confirmed",
                  "region", "ssh", "updates", "hardware", "confirm", "retry", "finish",
                  "board-zh_CN", "board-en_US")
@@ -66,9 +67,11 @@ def request(board, target):
         port = port_file.read_text().strip() if port_file.exists() else "0"
     preset = os.getenv("XZ_PRESET", "1")
     threads = os.getenv("XZ_THREADS", "1" if preset == "9e" else "4")
+    if board == "universal" and target == "preview":
+        raise ValueError("make preview renders a separate preview for each board")
     fields = [board, target, os.getenv("IMAGE_FORMAT", "xz"), threads,
               preset, os.getenv("BUILD_TYPE", "release"), port]
-    rules = [r"mars|visionfive2", "preview|fast", "xz|raw", "[1-9][0-9]?", "[0-9]|9e",
+    rules = ["|".join(BOARD), "preview|fast", "xz|raw", "[1-9][0-9]?", "[0-9]|9e",
              "debug|release", "[0-9]{1,5}"]
     if not all(re.fullmatch(rule, value) for rule, value in zip(rules, fields)) or int(port) > 65535:
         raise ValueError("invalid board, target, image format, XZ settings, build type or proxy port")
@@ -195,6 +198,12 @@ def receive(archive, output, board, target, image_format="raw"):
                     raise ValueError("invalid preview data")
         return Path("build/previews") / board
     manifest, = [p for p in found if p.name == "build-manifest.txt"]
+    if board == "universal":
+        # Apply the same artifact contract as CI, reusing the hashes computed
+        # while extracting so the host never has to hash a large disk twice.
+        verify = runpy.run_path(str(ROOT / "scripts/verify-universal.py"))["verify"]
+        verify(Path(manifest.parent), False, image_format, root=output, extracted=found)
+        return Path(manifest.parent)
     header, listing = (output / manifest).read_text().split("\nartifacts:\n", 1)
     if (len(manifest.parts) != 4 or f"board={board}" not in header.splitlines()
             or f"image_format={image_format}" not in header.splitlines()):

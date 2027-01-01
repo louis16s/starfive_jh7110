@@ -71,9 +71,11 @@ trap 'rm -rf "$kernel_payload"' EXIT
 dpkg-deb --extract "${image_packages[0]}" "$kernel_payload"
 # bindeb-pkg runs dtbs_install. Catch a packaging rebuild that has
 # replaced our selected display, audio or memory configuration.
-cmp "$kernel_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
-    "$kernel_payload/usr/lib/linux-image-$kernel_release/starfive/$KERNEL_DTB" \
-    || die "kernel package and boot DTB differ: $KERNEL_DTB"
+for dtb in "${KERNEL_DTBS[@]}"; do
+    cmp "$kernel_dir/arch/riscv/boot/dts/starfive/$dtb" \
+        "$kernel_payload/usr/lib/linux-image-$kernel_release/starfive/$dtb" \
+        || die "kernel package and boot DTB differ: $dtb"
+done
 bash "$REPO_ROOT/scripts/merge-kernel-payload.sh" "$kernel_payload" "$rootfs_dir"
 if [[ ! -e "$compat_loader" ]]; then
     compat_target=$(realpath --relative-to="$rootfs_dir/lib" "$target_loader")

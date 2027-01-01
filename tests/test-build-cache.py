@@ -266,6 +266,22 @@ class Cache(unittest.TestCase):
             dest.write_text(name)
         return sorted(items)
 
+    def test_universal_cache_cannot_reuse_just_one_board(self):
+        self.populate()
+        names = cache.profile("universal")[0]
+        expected = {cache.profile(b)[0] for b in ("visionfive2", "mars")}
+        self.assertEqual(set(names.split()), expected)
+        with self.assertRaisesRegex(ValueError, "missing or invalid"):
+            cache.save_bsp(self.folder, self.build, names)
+        other = "kernel/arch/riscv/boot/dts/starfive/" + (expected - {self.dtb}).pop()
+        (self.build / other).write_bytes(b"first")
+        cache.save_bsp(self.folder, self.build, names)
+        self.assertFalse(cache.restore_bsp(self.folder, self.target, self.dtb))
+        self.assertTrue(cache.restore_bsp(self.folder, self.target, names))
+        self.assertEqual((self.target / other).read_bytes(), b"first")
+        (self.folder / other).write_bytes(b"changed")
+        self.assertFalse(cache.restore_bsp(self.folder, self.root / "failure", names))
+
     def test_reuses_deliverables_only(self):
         items = self.populate()
         cache.save_bsp(self.folder, self.build, self.dtb)
@@ -383,6 +399,7 @@ class Cache(unittest.TestCase):
     def test_input_scope(self):
         lock = yaml.safe_load((ROOT / "sources.lock").read_text())
         mars, vf2 = cache.profile("mars"), cache.profile("visionfive2")
+        universal = cache.profile("universal")
         for name in ("configs", "board", "dts"):
             shutil.copytree(ROOT / name, self.root / name)
         for name in cache.BSP_FILES + cache.BASE_FILES + cache.MESA_FILES:
@@ -400,6 +417,18 @@ class Cache(unittest.TestCase):
             self.assertEqual(first["base"], second["base"])
             self.assertEqual(first["mesa"], second["mesa"])
             self.assertNotEqual(first["bsp"], second["bsp"])
+            shared = cache.keys("universal", universal, lock)
+            for target in (first, second):
+                self.assertEqual(shared["base"], target["base"])
+                self.assertEqual(shared["mesa"], target["mesa"])
+                self.assertNotEqual(shared["bsp"], target["bsp"])
+            for name in ("dts/mars/desktop.dts", "configs/visionfive2.conf",
+                         "configs/mars.conf", "configs/jh7110.conf"):
+                path = self.root / name
+                original = path.read_bytes()
+                path.write_bytes(original + b"\n")
+                self.assertNotEqual(cache.keys("universal", universal, lock)["bsp"], shared["bsp"])
+                path.write_bytes(original)
             # Neither an overlay edit nor the per-run folder moves these keys.
             overlay = self.root / "rootfs/overlay"
             overlay.mkdir()

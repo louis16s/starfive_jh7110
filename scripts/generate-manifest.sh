@@ -119,13 +119,17 @@ chmod 0644 "$manifest_tmp"
     printf 'locales_supported=%s\n' "$SUPPORTED_LOCALES"
     printf 'default_user=%s\n' "$DEFAULT_USER"
     printf 'kernel_source=%s\n' "$KERNEL_SOURCE"
-    printf 'kernel_dtb=%s\n' "$KERNEL_DTB"
+    printf 'supported_boards=%s\n' "${TARGET_BOARDS[*]}"
+    printf 'kernel_dtbs=%s\n' "${KERNEL_DTBS[*]}"
+    if [[ "$board" != universal ]]; then
+        printf 'kernel_dtb=%s\n' "$KERNEL_DTB"
+    fi
     printf 'uboot_source=%s\n' "$UBOOT_SOURCE"
     printf 'opensbi_source=%s\n' "$OPENSBI_SOURCE"
     printf 'bootloader_media=%s\n' "$BOOTLOADER_MEDIA"
-    # Released files are renamed to <prefix><basename>, so a downloaded asset
-    # can be matched back to the "artifacts:" entries below.
-    printf 'release_asset_prefix=jh7110-%s-\n' "$BOARD_ID"
+    if [[ "$board" != universal ]]; then
+        printf 'release_asset_prefix=jh7110-%s-\n' "$BOARD_ID"
+    fi
     if [[ -n "$gpu_package" ]]; then
         printf 'gpu_package=%s\n' "${gpu_package#"$REPO_ROOT/"}"
     else
@@ -150,16 +154,30 @@ chmod 0644 "$manifest_tmp"
     printf '\nartifacts:\n'
     emit_artifacts "$output_dir/image" \
         -name "*.$image_suffix" -o -name "*.$image_suffix.sha256" -o -name '*.deb'
-    emit_artifacts "$output_dir/packages" -name '*.deb'
-    emit_artifacts "$output_dir/u-boot" \
-        -name 'u-boot.bin' -o -name 'u-boot.itb' -o -name 'u-boot.img' \
-        -o -name 'u-boot-*.bin' -o -name 'u-boot-*.img'
-    emit_artifacts "$output_dir/u-boot/spl" \
-        -name 'u-boot-spl.bin' -o -name 'u-boot-spl.bin.normal.out' \
-        -o -name 'u-boot-spl.dtb'
-    for artifact in \
-        "$output_dir/opensbi/platform/generic/firmware/fw_dynamic.bin" \
-        "$output_dir/release/$KERNEL_DTB"; do
+    if [[ "$board" == universal ]]; then
+        # Ship only the SPI pair. linux-image is an assembly input because
+        # dpkg cannot create backup hard links on the FAT boot partition.
+        emit_artifacts "$output_dir/packages" -name 'jh7110-pvr-*.deb' -o -name 'linux-headers-*.deb'
+        emit_artifacts "$output_dir/u-boot" -name 'u-boot.itb'
+        emit_artifacts "$output_dir/u-boot/spl" -name 'u-boot-spl.bin.normal.out'
+    else
+        emit_artifacts "$output_dir/packages" -name '*.deb'
+        emit_artifacts "$output_dir/u-boot" \
+            -name 'u-boot.bin' -o -name 'u-boot.itb' -o -name 'u-boot.img' \
+            -o -name 'u-boot-*.bin' -o -name 'u-boot-*.img'
+        emit_artifacts "$output_dir/u-boot/spl" \
+            -name 'u-boot-spl.bin' -o -name 'u-boot-spl.bin.normal.out' \
+            -o -name 'u-boot-spl.dtb'
+    fi
+    artifacts=("$output_dir/opensbi/platform/generic/firmware/fw_dynamic.bin")
+    for dtb in "${KERNEL_DTBS[@]}"; do
+        artifact="$output_dir/release/$dtb"
+        if [[ "$board" == universal && ! -s "$artifact" ]]; then
+            die "missing release DTB: $dtb"
+        fi
+        artifacts+=("$artifact")
+    done
+    for artifact in "${artifacts[@]}"; do
         if [[ -f "$artifact" ]]; then
             digest=$(sha256_file "$artifact")
             printf '%s  %s\n' "$digest" "${artifact#"$REPO_ROOT/"}"
