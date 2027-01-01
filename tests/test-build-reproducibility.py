@@ -738,6 +738,8 @@ class ImageIdentifiers(unittest.TestCase):
         (kernel / 'Image').write_bytes(b'Image')
         (kernel / 'dts/starfive/test.dtb').write_bytes(b'dtb')
         (out / 'initrd').write_bytes(b'initial firmware')
+        (out / 'rootfs/boot').mkdir(parents=True, exist_ok=True)
+        (out / 'rootfs/boot/config-6.12.5+').write_text('CONFIG_RD_ZSTD=y\n')
         (out / 'root/etc').mkdir(parents=True, exist_ok=True)
         result = subprocess.run(['bash', '-euc', r'''
             die() { echo "$*" >&2; exit 1; }
@@ -752,6 +754,7 @@ class ImageIdentifiers(unittest.TestCase):
             sleep() { :; }
             boot_device=/dev/esp root_device=/dev/root
             boot_mount=$PWD/boot root_mount=$PWD/root
+            rootfs_dir=$PWD/rootfs
             kernel_dir=$PWD/kernel kernel_release=6.12.5+ KERNEL_DTB=test.dtb
             initrds=("$PWD/initrd")
             source "$BOOT_CONFIG"
@@ -784,6 +787,7 @@ class ImageIdentifiers(unittest.TestCase):
                 for path in paths.values():
                     self.assertTrue((boot / path).is_file())
                 self.assertEqual((boot / 'Image').read_bytes(), (boot / paths['LINUX']).read_bytes())
+                self.assertEqual((boot / 'config-6.12.5+').read_text(), 'CONFIG_RD_ZSTD=y\n')
                 self.assertEqual(list(boot.glob('initrd*')), [boot / paths['INITRD']])
 
     def test_incorrect_or_missing_partition_ids_abort_assembly(self):

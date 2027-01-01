@@ -30,7 +30,7 @@ pin_build_timestamps
 # closes a filesystem stamps the epoch instead of the moment it ran.
 export E2FSPROGS_FAKE_TIME="$SOURCE_DATE_EPOCH"
 
-for command_name in truncate sfdisk losetup mkfs.vfat mkfs.ext4 mount umount blkid rsync install sed du python3 debugfs dumpe2fs e2fsck fsck.fat tune2fs; do
+for command_name in truncate sfdisk losetup mkfs.vfat mkfs.ext4 mount umount blkid rsync install sed du python3 debugfs dumpe2fs e2fsck fsck.fat tune2fs lsinitramfs; do
     command -v "$command_name" >/dev/null 2>&1 || die "missing command: $command_name"
 done
 
@@ -71,6 +71,12 @@ kernel_release=$(<"$kernel_release_file")
 if [[ -z "${INITRD_PATH:-}" && "${initrds[0]}" != "$rootfs_dir/boot/initrd.img-$kernel_release" ]]; then
     die "initrd does not match kernel $kernel_release: ${initrds[0]}"
 fi
+[[ -s "$rootfs_dir/boot/config-$kernel_release" ]] || die "missing kernel config for $kernel_release"
+# Check the selected archive, including an explicit INITRD_PATH, before
+# creating the disk or acquiring a loop device.
+# shellcheck source=lib/initramfs.sh
+source "$REPO_ROOT/scripts/lib/initramfs.sh"
+verify_initramfs "${initrds[0]}" "$rootfs_dir" "$kernel_release"
 mkdir -p "$image_dir"
 [[ ! -e "$image_path" ]] || die "output exists: $image_path; remove it explicitly before rebuilding"
 rootfs_used_mib=$(du -sm "$rootfs_dir" | awk '{print $1}')

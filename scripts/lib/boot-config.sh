@@ -31,6 +31,8 @@ write_boot_config() (
     local image="$kernel_dir/arch/riscv/boot/Image"
     install -m 0644 "$image" "$boot_mount/vmlinuz-$kernel_release"
     install -m 0644 "$image" "$boot_mount/Image"
+    # mkinitramfs consults the matching config for decompressor support.
+    install -m 0644 "$rootfs_dir/boot/config-$kernel_release" "$boot_mount/config-$kernel_release"
     install -m 0644 "${initrds[0]}" "$boot_mount/initrd.img-$kernel_release"
     install -m 0644 "$kernel_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB" \
         "$boot_mount/dtbs/$kernel_release/$KERNEL_DTB"

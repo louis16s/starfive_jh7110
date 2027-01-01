@@ -200,6 +200,7 @@ jobs:
           shellcheck --severity=error \
             board/*/profile.conf build.sh packages/gpu/postinst packages/gpu/initramfs-hook \
             scripts/*.sh scripts/lib/*.sh \
+            rootfs/overlay/etc/initramfs-tools/hooks/jh7110-iwlwifi \
             rootfs/overlay/usr/bin/jh7110-diagnostics \
             rootfs/overlay/usr/bin/jh7110-gpu \
             rootfs/overlay/usr/bin/jh7110-ha \

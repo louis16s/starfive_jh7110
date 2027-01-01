@@ -33,6 +33,14 @@ ships that file as `/usr/share/doc/jh7110-pvr-mesa/copyright` and records
 the source URL, SHA-256, patch revision and DDK version in `SOURCE`.
 The proprietary DDK remains a separate dependency.
 
+## Network firmware
+
+The locked Debian Trixie snapshot supplies `firmware-realtek` and
+`firmware-iwlwifi` from `non-free-firmware`. The image retains the license
+notices in `/usr/share/doc/firmware-realtek/copyright` and
+`/usr/share/doc/firmware-iwlwifi/copyright`. The initrd uses unmodified
+firmware under its upstream filenames. No firmware binaries are stored in Git.
+
 ## Other components
 
 Linux, U-Boot, OpenSBI, Mesa, FFmpeg, GStreamer, Debian packages and board

@@ -1801,8 +1801,8 @@ def run_wizard_cli(arguments, as_root=False):
     original_argv = sys.argv
     original_geteuid = os.geteuid
     sys.argv = ["jh7110-oobe"] + arguments
-    if as_root:
-        os.geteuid = lambda: 0
+    # Exercise both roles even when the test runner itself is root.
+    os.geteuid = lambda: 0 if as_root else 1000
     try:
         return module.main()
     except SystemExit as exit_status:

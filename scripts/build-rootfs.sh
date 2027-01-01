@@ -64,6 +64,10 @@ shopt -u nullglob
 # shellcheck source=lib/bootstrap.sh
 source "$REPO_ROOT/scripts/lib/bootstrap.sh"
 prepare_debian_base
+# Check the base on cache hits too, before CI starts compiling the BSP.
+# shellcheck source=lib/initramfs.sh
+source "$REPO_ROOT/scripts/lib/initramfs.sh"
+check_boot_inputs "$rootfs_dir"
 
 # Files that exist in a checkout but are not part of the image: .DS_Store from
 # anyone who has opened the tree in Finder, and bytecode from anyone who has
@@ -77,6 +81,7 @@ rsync -a --chown=root:root \
 # trees that were edited on a filesystem that does not, so the mode each
 # helper must have is stated here rather than assumed.
 chmod 0755 "$rootfs_dir/usr/libexec/jh7110-prepare" \
+    "$rootfs_dir/etc/initramfs-tools/hooks/jh7110-iwlwifi" \
     "$rootfs_dir/usr/libexec/jh7110-console-setup" \
     "$rootfs_dir/usr/libexec/jh7110-account" \
     "$rootfs_dir/usr/libexec/jh7110-set-hostname" \

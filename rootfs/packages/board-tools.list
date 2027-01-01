@@ -1,5 +1,7 @@
 # Board bring-up and peripheral tools.
 ethtool
+firmware-iwlwifi
+firmware-realtek
 gpiod
 i2c-tools
 lm-sensors

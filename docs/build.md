@@ -234,9 +234,21 @@ board have reproducible IDs. Avoid connecting two clones of the same board's
 image simultaneously, as they share those IDs.
 
 Both boards boot `vmlinuz-<release>` and `initrd.img-<release>` from the FAT
-partition. Debian can enumerate that kernel and refresh the same initrd on a
-GPU package upgrade. `/Image` remains available for manual U-Boot commands.
-These layout changes apply to newly assembled images.
+partition. Debian uses the matching `config-<release>` to check decompression
+support when it refreshes the initrd. `/Image` remains available for manual
+U-Boot commands.
+
+The build sets `FSTYPE=ext4` before generating the initrd because the target
+has no `fstab` yet. Both kernel installation and image assembly check for
+the matching kernel module index, ext4 tools and early firmware. If an
+old `INITRD_PATH` lacks these files, unset it and run the kernel
+installation step again.
+
+The onboard Ethernet ports use StarFive DWMAC. For add-in cards, the image
+includes Debian firmware for r8169 and iwlwifi. The initramfs hook adds
+compatible Intel firmware absent from the kernel's static list.
+Warnings for unshipped Intel revisions can remain. Check the exact device
+and firmware loaded with `dmesg | grep -E 'iwlwifi|r8169'` on the board.
 
 ## CI and releases
 

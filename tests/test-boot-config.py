@@ -2,6 +2,8 @@
 """Host-side regression checks, not a replacement for hardware boot tests."""
 from pathlib import Path
 import configparser
+import subprocess
+import tempfile
 import unittest
 import xml.etree.ElementTree as ElementTree
 
@@ -25,6 +27,100 @@ def chroot_payload():
     if end is None:
         raise AssertionError("the chroot payload is never closed")
     return lines[start + 1 : end], start
+
+
+class Initramfs(unittest.TestCase):
+    tools = ("fsck", "fsck.ext4", "e2fsck", "logsave")
+    pvr = ("rgx.fw.36.50.54.182", "rgx.sh.36.50.54.182")
+    regdb = ("regulatory.db", "regulatory.db.p7s", "regulatory.db-upstream",
+             "regulatory.db.p7s-upstream")
+    hook = "etc/initramfs-tools/hooks/jh7110-iwlwifi"
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name)
+        self.firmware = self.root / "usr/lib/firmware"
+        self.firmware.mkdir(parents=True)
+        self.entries = ["init", "usr/lib/modules/6.12.5+/modules.dep",
+                        *("usr/sbin/" + name for name in self.tools),
+                        *("usr/lib/firmware/" + name for name in self.pvr)]
+
+    def run_check(self, entries=None, status=0):
+        command = 'check_boot_inputs "$2"'
+        if entries is not None:
+            (self.root / "archive").write_text("\n".join(entries) + "\n")
+            command = 'verify_initramfs "$2/archive" "$2" 6.12.5+'
+        return subprocess.run(["bash", "-euc", """
+            die() { echo "$*" >&2; exit 1; }
+            source "$1"
+            status=$3
+            lsinitramfs() { cat "$1"; return "$status"; }
+        """ + command, "bash", ROOT / "scripts/lib/initramfs.sh", self.root, str(status)],
+            text=True, capture_output=True)
+
+    def test_both_layouts_and_historical_fixture(self):
+        for prefix in ("usr/", ""):
+            result = self.run_check([s.replace("usr/", prefix) for s in self.entries])
+            self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_reject_incomplete_and_unreadable_archives(self):
+        for missing in self.entries:
+            with self.subTest(missing=missing):
+                files = [s for s in self.entries if s != missing]
+                result = self.run_check(files + [missing + ".bak", "old/" + missing])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(Path(missing).name, result.stderr)
+        self.assertIn("cannot read initrd", self.run_check(self.entries, status=1).stderr)
+
+    def test_kernel_release_has_to_match_exactly(self):
+        for version in ("6.12.5", "6.12.6+", "6.12.5+-old"):
+            files = [s.replace("6.12.5+", version) for s in self.entries]
+            result = self.run_check(files)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("kernel 6.12.5+", result.stderr)
+
+    def test_signed_regulatory_database(self):
+        (self.firmware / "regulatory.db-upstream").touch()
+        files = self.entries + ["usr/lib/firmware/" + name for name in self.regdb]
+        self.assertEqual(self.run_check(files).returncode, 0)
+        for name in self.regdb:
+            with self.subTest(missing=name):
+                result = self.run_check([s for s in files if Path(s).name != name])
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(name, result.stderr)
+
+    def test_network_firmware_and_rootfs_preflight(self):
+        packages = read("rootfs/packages/board-tools.list").splitlines()
+        for package in ("firmware-realtek", "firmware-iwlwifi"):
+            self.assertIn(package, packages)
+        hook = self.root / self.hook
+        hook.parent.mkdir(parents=True)
+        hook.touch()
+        subprocess.run([ROOT / "rootfs/overlay" / self.hook, "prereqs"], check=True)
+        names = subprocess.check_output(["bash", "-ec",
+            'source "$1"; printf "%s\\n" "${boot_network_firmware[@]}"', "bash",
+            ROOT / "scripts/lib/initramfs.sh"], text=True).splitlines()
+        for name in names:
+            path = self.firmware / name
+            path.parent.mkdir(exist_ok=True)
+            path.write_bytes(b"payload")
+        for name in [*("usr/sbin/" + t for t in self.tools), "usr/share/initramfs-tools/hooks/fsck"]:
+            path = self.root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch(mode=0o755)
+        result = self.run_check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        files = self.entries + ["usr/lib/firmware/" + name for name in names]
+        self.assertEqual(self.run_check(files).returncode, 0)
+        for name in ("rtl_nic/rtl8125b-2.fw", "iwlwifi-ty-a0-gf-a0.pnvm", "iwlwifi-6000-4.ucode"):
+            with self.subTest(missing=name):
+                self.assertIn(name, self.run_check([s for s in files if not s.endswith(name)]).stderr)
+                (self.firmware / name).write_bytes(b"")
+                self.assertIn(name, self.run_check().stderr)
+                (self.firmware / name).write_bytes(b"payload")
+        (self.root / "usr/sbin/e2fsck").chmod(0o644)
+        self.assertIn("e2fsck", self.run_check().stderr)
 
 
 class BootConfig(unittest.TestCase):
