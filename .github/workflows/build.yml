@@ -200,7 +200,6 @@ jobs:
           shellcheck --severity=error \
             board/*/profile.conf build.sh packages/gpu/postinst packages/gpu/initramfs-hook \
             scripts/*.sh scripts/lib/*.sh \
-            rootfs/overlay/etc/initramfs-tools/hooks/jh7110-iwlwifi \
             rootfs/overlay/usr/bin/jh7110-diagnostics \
             rootfs/overlay/usr/bin/jh7110-gpu \
             rootfs/overlay/usr/bin/jh7110-ha \
@@ -273,6 +272,8 @@ jobs:
             initramfs-tools libelf-dev libgnutls28-dev libncurses-dev libssl-dev \
             mmdebstrap mount patch qemu-user-static rsync \
             gcc-riscv64-linux-gnu libc6-dev-riscv64-cross libpython3-dev \
+            g++-riscv64-linux-gnu libwayland-bin libwayland-dev wayland-protocols meson \
+            ninja-build pkg-config python3-mako python3-packaging python3-ply \
             python3-setuptools python3-yaml swig u-boot-tools \
             util-linux xz-utils zstd
           sudo update-binfmts --enable
@@ -290,12 +291,33 @@ jobs:
           path: sources/gpu
           key: ${{ steps.keys.outputs.pvr }}
 
+      - name: Restore private PowerVR Mesa
+        id: mesa
+        if: env.FAST == '1'
+        uses: actions/cache/restore@v5
+        with:
+          path: cache/${{ steps.keys.outputs.mesa }}
+          key: ubuntu-24.04-${{ steps.keys.outputs.mesa }}-run-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            ubuntu-24.04-${{ steps.keys.outputs.mesa }}-run-
+            ubuntu-24.04-${{ steps.keys.outputs.mesa }}
+
       - name: Build PVR GPU package
+        id: gpu
+        env:
+          MESA_DIR: cache/${{ steps.keys.outputs.mesa }}
         run: |
           if [[ "$FAST" == 1 ]]; then
             export DPKG_DEB_COMPRESSOR_TYPE=zstd DPKG_DEB_COMPRESSOR_LEVEL=3
+            before=$(stat -c '%i' "$MESA_DIR"/*.deb 2>/dev/null || true)
           fi
           make gpu-package
+          if [[ "$FAST" == 1 ]]; then
+            after=$(stat -c '%i' "$MESA_DIR"/*.deb)
+            if [[ "$before" == "$after" ]]; then
+              echo 'reuse=true' >> "$GITHUB_OUTPUT"
+            fi
+          fi
 
       # Cache entries are immutable. Look for the newest generation for these
       # exact inputs first, then accept an older unsuffixed key for migration.
@@ -335,6 +357,13 @@ jobs:
 
       - name: Check the rootfs can be logged into
         run: ./scripts/verify-rootfs-login.sh "$BOARD"
+
+      - name: Save private PowerVR Mesa
+        if: env.FAST == '1' && steps.gpu.outputs.reuse != 'true' && (inputs.board != 'all' || matrix.board == 'visionfive2')
+        uses: actions/cache/save@v5
+        with:
+          path: cache/${{ steps.keys.outputs.mesa }}
+          key: ${{ steps.mesa.outputs.cache-primary-key }}
 
       - name: Save clean Debian base
         if: env.FAST == '1' && steps.rootfs.outputs.reuse != 'true' && (inputs.board != 'all' || matrix.board == 'visionfive2')

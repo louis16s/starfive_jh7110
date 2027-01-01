@@ -177,6 +177,7 @@ class WorkflowCache(unittest.TestCase):
 
     def test_newest_generation_precedes_legacy_keys_and_repairs_get_a_fresh_key(self):
         for restore_name, save_name, output, result in (
+                ("Restore private PowerVR Mesa", "Save private PowerVR Mesa", "mesa", "gpu"),
                 ("Restore Debian base", "Save clean Debian base", "base", "rootfs"),
                 ("Restore board binaries", "Save board binaries", "bsp", "verify")):
             restore = self.steps[restore_name]
@@ -384,7 +385,7 @@ class Cache(unittest.TestCase):
         mars, vf2 = cache.profile("mars"), cache.profile("visionfive2")
         for name in ("configs", "board", "dts"):
             shutil.copytree(ROOT / name, self.root / name)
-        for name in cache.BSP_FILES + cache.BASE_FILES:
+        for name in cache.BSP_FILES + cache.BASE_FILES + cache.MESA_FILES:
             dest = self.root / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, dest)
@@ -397,6 +398,7 @@ class Cache(unittest.TestCase):
             first = keys()
             second = cache.keys("visionfive2", vf2, lock)
             self.assertEqual(first["base"], second["base"])
+            self.assertEqual(first["mesa"], second["mesa"])
             self.assertNotEqual(first["bsp"], second["bsp"])
             # Neither an overlay edit nor the per-run folder moves these keys.
             overlay = self.root / "rootfs/overlay"
@@ -405,6 +407,10 @@ class Cache(unittest.TestCase):
             run = list(mars)
             run[4] = "build/fast-2"
             self.assertEqual(keys(run), first)
+            (self.root / "packages/gpu/egl-check.c").write_text("new probe")
+            self.assertNotEqual(keys()["mesa"], first["mesa"])
+            self.assertEqual(keys()["bsp"], first["bsp"])
+            self.assertEqual(keys()["base"], first["base"])
             run[5] = "2.0.0"
             self.assertNotEqual(keys(run)["bsp"], first["bsp"])
             updated = copy.deepcopy(lock)

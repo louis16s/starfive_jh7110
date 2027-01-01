@@ -16,6 +16,8 @@ sudo apt-get install arch-test bc binfmt-support bison build-essential ccache \
   git curl file debian-archive-keyring initramfs-tools libelf-dev libgnutls28-dev \
   libncurses-dev libssl-dev mmdebstrap mount patch qemu-user-static rsync \
   gcc-riscv64-linux-gnu libc6-dev-riscv64-cross libpython3-dev python3-setuptools \
+  g++-riscv64-linux-gnu libwayland-bin libwayland-dev wayland-protocols meson \
+  ninja-build pkg-config python3-mako python3-packaging python3-ply \
   python3-yaml swig u-boot-tools util-linux xz-utils zstd
 sudo update-binfmts --enable
 make host-check
@@ -125,7 +127,7 @@ make BOARD=visionfive2 kernel
 make BOARD=visionfive2 gpu-package
 ```
 
-The kernel target also invokes the kernel `bindeb-pkg` target with a fixed Debian package version and copies the resulting `.deb` files to `build/<board>/packages/`. The locked vendor kernel generates a Debian build dependency on the historical `debhelper-compat (= 12)` and an unqualified target-architecture `libssl-dev`; Ubuntu 24.04 does not satisfy that exact cross-architecture metadata even when the native build tools are installed, so the CI installs the current debhelper implementation and passes `DPKG_FLAGS=-d` only to skip the metadata pre-check. The actual Debian packaging rules still run and failures remain fatal. It refuses to report success if the selected board DTB is absent. The package names remain kernel-release-derived (for example `linux-image-<release>.deb` and `linux-headers-<release>.deb`) so Debian package metadata stays truthful.
+The kernel target also invokes the kernel `bindeb-pkg` target with a fixed Debian package version and copies the resulting `.deb` files to `build/<board>/packages/`. The locked vendor kernel generates a Debian build dependency on the historical `debhelper-compat (= 12)` and an unqualified target-architecture `libssl-dev`; Ubuntu 24.04 does not satisfy that exact cross-architecture metadata even when the native build tools are installed, so the CI installs the current debhelper implementation and passes `DPKG_FLAGS=-d` only to skip the metadata pre-check. The actual Debian packaging rules still run and failures remain fatal. The kernel release ends in `-jh7110-visionfive2` or `-jh7110-mars`. This selects distinct image and header packages, boot paths and module trees. Each image package must contain exactly the selected 8 GiB board DTB. The installer compares its bytes to the boot DTB and rejects packages for the other board.
 
 Mars uses the locked upstream U-Boot reference because the StarFive vendor U-Boot tree does not contain the Mars DTB in its board configuration. The Mars profile and build checks reject a missing Mars DTB rather than silently falling back to VisionFive 2.
 
@@ -244,11 +246,13 @@ the matching kernel module index, ext4 tools and early firmware. If an
 old `INITRD_PATH` lacks these files, unset it and run the kernel
 installation step again.
 
-The onboard Ethernet ports use StarFive DWMAC. For add-in cards, the image
-includes Debian firmware for r8169 and iwlwifi. The initramfs hook adds
-compatible Intel firmware absent from the kernel's static list.
-Warnings for unshipped Intel revisions can remain. Check the exact device
-and firmware loaded with `dmesg | grep -E 'iwlwifi|r8169'` on the board.
+The onboard ports use StarFive DWMAC. The built-in r8169 driver can use
+Realtek firmware from the initrd. Intel PCIe Wi-Fi is unnecessary for a
+local ext4 root. After mounting root, udev uses the PCI aliases to load
+`iwlwifi`, which selects `iwldvm` or `iwlmvm` and the compatible firmware
+from Debian's `firmware-iwlwifi`. The build checks all three modules and
+sample firmware files. Check the exact add-in card and loaded firmware with
+`dmesg | grep -E 'iwlwifi|r8169'` on the board.
 
 ## CI and releases
 
@@ -262,7 +266,7 @@ The artifact contains a manifest, checksummed image, packages and boot files.
 `build_type` changes artifact naming only.
 
 Manual dispatch defaults to `fast_build`. Both fast modes use zstd level 3 for
-the PVR runtime package to speed up packing and installation. Tag releases, `publish_release`
+the PVR runtime packages to speed up packing and installation. Tag releases, `publish_release`
 and calls without fast mode use a fresh Debian bootstrap, a full BSP compile
 and single-threaded XZ compression at preset 9e. Quick builds use preset 1
 with multiple threads. Both paths keep the image checksum, kernel packages,
@@ -272,6 +276,7 @@ A successful build still requires verification on the board.
 | Input change | Work on the next fast run |
 | --- | --- |
 | Wizard, systemd units, desktop or mirror config | Apply the current overlay, install packages, check login, create a new initrd and image |
+| PowerVR probe, Mesa recipe, patches or cross tools | Rebuild the private Mesa package shared by the two boards |
 | Debian snapshot, package lists, supported locales or bootstrap tools | Also refresh the common pre-overlay Debian base |
 | Kernel, bootloader, toolchain, board DTS, patches or compiler flags | Also rebuild board binaries with ccache where available |
 
@@ -288,7 +293,8 @@ newest generation for the same input key, falling back to the original key
 for older builds. A rebuilt base or BSP is saved under a fresh run and attempt
 number. A validated cache is reused without another upload. Use only trusted caches.
 
-Build the optional private PowerVR runtime separately with `make pvr-mesa` or
-the **Build optional JH7110 PowerVR Mesa** workflow. See
-[the GPU notes](graphics.md) and `.github/workflows/pvr-mesa.yml` for the
-additional cross-build dependencies.
+`make BOARD=mars gpu-package` and `make BOARD=visionfive2 gpu-package` build
+both the DDK and the private PowerVR Mesa runtime. The fast path checks
+the cached package's SHA-256, name, version and architecture before reuse.
+For the standalone Mesa package and its checksum, run `make pvr-mesa` or
+the **Build JH7110 PowerVR Mesa** workflow. See [the GPU notes](graphics.md).

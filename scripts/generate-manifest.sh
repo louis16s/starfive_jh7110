@@ -81,6 +81,8 @@ build_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 timezone_offset=$(TZ="$TIMEZONE" date +%z)
 gpu_package=$(find "$output_dir/packages" -maxdepth 1 -type f \
     -name 'jh7110-pvr-rogue_*.deb' -print -quit)
+mesa_package=$(find "$output_dir/packages" -maxdepth 1 -type f \
+    -name 'jh7110-pvr-mesa_*.deb' -print -quit)
 
 # Write through a temporary file: the manifest is a published release asset, so
 # a failed run must never replace a complete manifest with a partial one.
@@ -128,6 +130,12 @@ chmod 0644 "$manifest_tmp"
         printf 'gpu_package=%s\n' "${gpu_package#"$REPO_ROOT/"}"
     else
         printf 'gpu_package=not-built\n'
+    fi
+    if [[ -n "$mesa_package" ]]; then
+        printf 'gpu_mesa_package=%s\n' "${mesa_package#"$REPO_ROOT/"}"
+    fi
+    if [[ -s "$output_dir/kernel/include/config/kernel.release" ]]; then
+        printf 'kernel_release=%s\n' "$(<"$output_dir/kernel/include/config/kernel.release")"
     fi
     printf 'source_lock_sha256=%s\n' "$source_lock_sha256"
     printf 'repository_commit=%s\n' "$repository_commit"

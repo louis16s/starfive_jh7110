@@ -7,6 +7,7 @@ not committed to Git. `make BOARD=visionfive2 gpu-package` or
 
 ```text
 build/<board>/packages/jh7110-pvr-rogue_1.19.6345021-4_riscv64.deb
+build/<board>/packages/jh7110-pvr-mesa_22.1.3-2_riscv64.deb
 ```
 
 The payload is the official StarFive `soft_3rdpart` IMG GPU archive at commit
@@ -21,10 +22,10 @@ test tools and an initramfs hook. `jh7110-pvr.service` handles `pvrsrvkm`
 before LightDM. The obsolete `rc.pvr` script and generic loader aliases are
 excluded. Debian provides the system loaders and Mesa desktop implementation.
 
-`make pvr-mesa` builds an optional private EGL/GLES implementation from
-the locked Mesa release and StarFive patch series. It requires the matching
-DDK package revision. See [graphics.md](../../docs/graphics.md) for the
-per-process launcher, device checks and limits of the emulated tests.
+Both images include a private EGL/GLES implementation from the locked Mesa
+release and StarFive patch series. `make pvr-mesa` builds it separately.
+It requires the matching DDK revision. See [graphics.md](../../docs/graphics.md)
+for the LightDM startup probe, software fallback and per-process launcher.
 
 The project owner has authorized redistribution of this payload. The package
 keeps a `usr/share/doc/jh7110-pvr-rogue/SOURCE` audit record. Do not replace

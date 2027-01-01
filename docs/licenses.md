@@ -24,7 +24,7 @@ committed to Git. Any change of archive, DDK version, source commit or
 redistribution scope requires updating `sources.lock`, this record and the
 release review before publishing.
 
-## Optional PowerVR Mesa package
+## Private PowerVR Mesa package
 
 The private EGL/GLES package uses the Mesa 22.1.3 source archive and
 StarFive Buildroot patches pinned in `sources.lock`. Packaging checks the
@@ -38,8 +38,9 @@ The proprietary DDK remains a separate dependency.
 The locked Debian Trixie snapshot supplies `firmware-realtek` and
 `firmware-iwlwifi` from `non-free-firmware`. The image retains the license
 notices in `/usr/share/doc/firmware-realtek/copyright` and
-`/usr/share/doc/firmware-iwlwifi/copyright`. The initrd uses unmodified
-firmware under its upstream filenames. No firmware binaries are stored in Git.
+`/usr/share/doc/firmware-iwlwifi/copyright`. Realtek firmware is available
+in the initrd and Intel firmware loads from the root filesystem. All retain
+their original filenames. No firmware binaries are stored in Git.
 
 ## Other components
 

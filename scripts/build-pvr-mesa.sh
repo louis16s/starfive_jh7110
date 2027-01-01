@@ -1,16 +1,21 @@
 #!/usr/bin/env bash
-# Optional StarFive EGL stack. The desktop never links against this prefix.
+# Board-independent EGL stack. Never put this prefix in ld.so.conf.
 set -Eeuo pipefail
 export LC_ALL=C
 REPO_ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 cd "$REPO_ROOT"
 source configs/common.conf
+case "${1:-}" in
+    '') out="$PWD/$OUTPUT_ROOT/pvr-mesa" ;;
+    mars|visionfive2) out="$PWD/$OUTPUT_ROOT/$1/packages" ;;
+    *) echo "usage: $0 [mars|visionfive2]" >&2; exit 2 ;;
+esac
 source scripts/lib/build-timestamps.sh
 pin_build_timestamps
 
 die() { echo "build-pvr-mesa: $*" >&2; exit 1; }
 for tool in curl git patch python3 mmdebstrap meson ninja pkg-config wayland-scanner \
-    riscv64-linux-gnu-{gcc,g++,ar,strip} sha256sum dpkg-deb rsync; do
+    riscv64-linux-gnu-{gcc,g++,ar,strip} sha256sum dpkg-deb rsync flock; do
     command -v "$tool" >/dev/null || die "missing command: $tool"
 done
 jobs=${JOBS:-$(nproc)}
@@ -27,15 +32,41 @@ PY
 )
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$sha" =~ ^[0-9a-f]{64}$ ]] || die "invalid Mesa pin"
 
+name=jh7110-pvr-mesa
+deb_version="$version-2"
+package="${name}_${deb_version}_riscv64.deb"
+mkdir -p "$out" cache
+# Both boards use the same pinned Buildroot checkout and cross sysroot.
+exec 9>cache/.pvr-mesa.lock
+flock 9
+work=$(mktemp -d "$out/.mesa.XXXXXXXX")
+trap 'rm -rf "$work"' EXIT
+cache_dir=
+if [[ -n "${1:-}" && "${FAST:-0}" == 1 ]]; then
+    key=$(python3 scripts/build-cache.py keys "$1" | sed -n 's/^mesa=//p')
+    [[ "$key" =~ ^pvr-mesa-[0-9a-f]{64}$ ]] || die "invalid Mesa cache key"
+    cache_dir="$PWD/cache/$key"
+    [[ ! -L "$cache_dir" ]] || die "unsafe Mesa cache"
+    cached="$cache_dir/$package"
+    if [[ -s "$cached" && -f "$cached" && ! -L "$cached" &&
+          -f "$cached.sha256" && ! -L "$cached.sha256" &&
+          $(<"$cached.sha256") == "$(cd "$cache_dir"; sha256sum "$package")" &&
+          $(dpkg-deb -f "$cached" Package) == "$name" &&
+          $(dpkg-deb -f "$cached" Version) == "$deb_version" &&
+          $(dpkg-deb -f "$cached" Architecture) == riscv64 ]]; then
+        install -m 0644 "$cached" "$work/$package"
+        mv "$work/$package" "$out/"
+        echo "PowerVR Mesa restored: $cache_dir"
+        exit 0
+    fi
+fi
+
 ./scripts/fetch-sources.sh starfive_buildroot
 bsp="$PWD/$SOURCE_ROOT/starfive_buildroot"
 patchdir="$bsp/package/mesa3d"
 archive="mesa-$version.tar.xz"
 download="$PWD/$SOURCE_ROOT/mesa/$archive"
-out="$PWD/$OUTPUT_ROOT/pvr-mesa"
-mkdir -p "$out" "$(dirname "$download")"
-work=$(mktemp -d "$out/work.XXXXXXXX")
-trap 'rm -rf "$work"' EXIT
+mkdir -p "$(dirname "$download")"
 # Take only the ordered patches and hashes tracked by the pinned BSP.
 mapfile -t patches < <(git -C "$bsp" ls-files 'package/mesa3d/*.patch' | sort)
 [[ ${#patches[@]} -eq "$count" ]] || die "incomplete Mesa patch set"
@@ -106,7 +137,6 @@ meson setup "$work/obj" "$src" --cross-file="$work/cross.ini" \
     -Dgallium-va=disabled -Dgallium-xvmc=disabled -Dvalgrind=disabled -Dlibunwind=disabled
 ninja -C "$work/obj" -j"$jobs"
 DESTDIR="$work/install" meson install --no-rebuild --strip -C "$work/obj"
-name=jh7110-pvr-mesa
 stage="$work/package"
 dest="$stage$prefix"
 doc="$stage/usr/share/doc/$name"
@@ -117,24 +147,32 @@ for f in dri/{pvr,starfive}_dri.so libEGL.so.1 libgbm.so.1 libGLESv2.so.2 \
     [[ -s "$dest/lib/$f" ]] || die "missing library $f"
 done
 riscv64-linux-gnu-gcc --sysroot="$sysroot" -O2 -Wall -Wextra -Werror \
+    -I"$work/install$prefix/include" \
     -L"$dest/lib" -Wl,-rpath-link,"$lib" -Wl,-rpath-link,"$dest/lib" \
-    -o "$dest/bin/egl-check" packages/gpu/egl-check.c -lEGL -lGLESv2
+    -o "$dest/bin/egl-check" packages/gpu/egl-check.c -lEGL -lGLESv2 -lgbm
 install -m 0644 "$src/docs/license.rst" "$doc/copyright"
 printf 'Mesa %s\nSource %s\nSHA256 %s\nStarFive Buildroot %s\nDDK %s\n' \
     "$version" "$url" "$sha" "$revision" "$ddk" > "$doc/SOURCE"
 cat >"$stage/DEBIAN/control" <<EOF
 Package: $name
-Version: $version-1
+Version: $deb_version
 Section: libs
 Priority: optional
 Architecture: riscv64
 Maintainer: jh7110-desktop maintainers
 Depends: jh7110-pvr-rogue (= $ddk-$PVR_PACKAGE_REVISION), libc6, libgcc-s1, libstdc++6, libdrm2, libexpat1, libudev1, libwayland-client0, libwayland-server0, libx11-xcb1, libxcb1, libxcb-dri2-0, libxcb-dri3-0, libxcb-present0, libxcb-randr0, libxcb-shm0, libxcb-sync1, libxcb-xfixes0, libxshmfence1, libzstd1, zlib1g
-Description: Opt-in StarFive PowerVR EGL and GLES for JH7110
- Private Mesa runtime for applications launched with jh7110-gpu egl.
+Description: StarFive PowerVR EGL and GLES for JH7110
+ Private Mesa runtime for the Xorg probe and jh7110-gpu egl.
 EOF
-package="${name}_${version}-1_riscv64.deb"
 dpkg-deb --build --root-owner-group "$stage" "$work/$package"
 mv "$work/$package" "$out/"
-(cd "$out"; sha256sum "$package" > "$package.sha256")
+if [[ -n "$cache_dir" ]]; then
+    mkdir -p "$cache_dir"
+    install -m 0644 "$out/$package" "$work/cache.deb"
+    (cd "$out"; sha256sum "$package") > "$work/cache.sha256"
+    mv -T "$work/cache.deb" "$cache_dir/$package"
+    mv -T "$work/cache.sha256" "$cache_dir/$package.sha256"
+elif [[ -z "${1:-}" ]]; then
+    (cd "$out"; sha256sum "$package" > "$package.sha256")
+fi
 echo "PowerVR Mesa package ready: $out/$package"

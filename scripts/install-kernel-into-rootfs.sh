@@ -46,6 +46,14 @@ shopt -u nullglob
 kernel_release_file="$kernel_dir/include/config/kernel.release"
 [[ -s "$kernel_release_file" ]] || die "kernel release file is missing: $kernel_release_file"
 kernel_release=$(<"$kernel_release_file")
+# The separately checksum-pinned Mars regression fixture predates the suffix.
+[[ "$kernel_release" == *"-jh7110-$BOARD_ID" ||
+    ( "${JH7110_LEGACY_FIXTURE:-0}" == 1 && "$board" == mars && "$kernel_release" == 6.12.5+ ) ]] \
+    || die "kernel $kernel_release does not match board $BOARD_ID"
+[[ $(dpkg-deb -f "${image_packages[0]}" Package) == "linux-image-$kernel_release" &&
+   $(dpkg-deb -f "${image_packages[0]}" Architecture) == riscv64 &&
+   $(dpkg-deb -f "${image_packages[0]}" Version) == "$KERNEL_PACKAGE_VERSION" ]] \
+    || die "unexpected kernel package for $BOARD_ID ($kernel_release)"
 target_loader="$rootfs_dir/usr/lib/ld-linux-riscv64-lp64d.so.1"
 compat_loader="$rootfs_dir/lib/ld-linux-riscv64-lp64d.so.1"
 if [[ ! -f "$target_loader" ]]; then

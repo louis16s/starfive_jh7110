@@ -131,9 +131,12 @@ systemctl status jh7110-pvr
 dmesg | grep -i -e pvr -e rgx -e gpu
 ~~~
 
-`/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf` 里默认关掉了 Xorg 的 glamor
-加速，这是为了让登录路径先稳下来；HDMI 输出走 DRM/KMS，与它无关。
-**不要在没有实测通过之前**删掉那个文件。
+先看 `jh7110-info` 的 LightDM Xorg 行。若显示 `software`，查看
+`/run/jh7110-xorg/status` 和 `/var/log/lightdm/x-0.log` 查明回退原因。
+探测通过后的 Xorg 日志位于 `/run/jh7110-xorg/Xorg.log`。请保留
+`/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf` 供软件回退使用。
+如果出现黑屏，可通过 SSH 或串口执行 `sudo touch /etc/jh7110/disable-gpu`
+并重启。详见[加速检查与恢复](graphics.md)。
 
 先量再改。`glmark2` 已在镜像里，在桌面终端跑一次就能拿到这台板子的
 基线（Mars 8GB / 1920x1080 实测 `Score: 13`）：
@@ -142,13 +145,9 @@ dmesg | grep -i -e pvr -e rgx -e gpu
 glmark2 --size 1920x1080
 ~~~
 
-已知这台板子的瓶颈是 llvmpipe 的填充率，**不是**内存、交换或调频：实板
-上 4 核都在 `schedutil` 且空闲即 1.5 GHz，7978 MiB 内存可用 7749 MiB，
-zram 一次都没被写过。所以别去调 swappiness 或 zram——测了也是零收益。
-厂商归档不带 EGL 运行库，硬件 GL/EGL 路径结构性不可达（见
-[HDMI 与 GPU 集成状态](graphics.md)），换 Mesa 配置也绕不开。
-
-最该检查的反而是**不是**软件渲染的地方：
+这组历史成绩测的是 llvmpipe。默认 GLX 客户端仍可能报告 llvmpipe，即使
+Xorg 本身已启用 glamor。要单独验证私有 EGL/GLES，请运行 `jh7110-gpu egl`。
+使用软件渲染时，还可以检查以下两项。
 
 - XFCE 窗口管理器的**合成**必须是关的。实测合成类的模糊/阴影场景在
   1080p 只有 2 和 4 FPS，降到 720p 也才 5 和 9 FPS，重新打开会直接把

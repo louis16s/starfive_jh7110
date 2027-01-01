@@ -19,10 +19,8 @@ class Runtime(unittest.TestCase):
         self.assertIn('rm -f "$stage_dir/etc/init.d/rc.pvr"', script)
 
     def test_rootfs_asserts_graphics_runtime(self):
-        # The vendor archive carries no EGL runtime, so the whole GL/EGL stack
-        # is Mesa and arrives only through hard dependencies.  The build has to
-        # keep failing the image when one of those libraries is missing rather
-        # than boot a desktop without GL.
+        # Both the private Xorg runtime and the system Mesa fallback must be
+        # usable. The vendor archive alone does not provide EGL.
         script = (ROOT / 'scripts/build-rootfs.sh').read_text()
         for library in ('libEGL.so.1', 'libEGL_mesa.so.0', 'libGLX_mesa.so.0',
                         'libGLESv2.so.2', 'libgbm.so.1', 'libvulkan.so.1',
@@ -32,6 +30,9 @@ class Runtime(unittest.TestCase):
         self.assertIn('clIcdGetPlatformIDsKHR', script)
         self.assertIn('/etc/vulkan/icd.d/icdconf.json', script)
         self.assertIn('/usr/lib/libVK_IMG.so', script)
+        self.assertIn('/opt/jh7110/pvr/bin/egl-check', script)
+        self.assertIn('__driDriverGetExtensions_pvr', script)
+        self.assertIn('__driDriverGetExtensions_starfive', script)
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -155,7 +156,7 @@ class Runtime(unittest.TestCase):
         for command in drop:
             (self.bin / command).unlink()
         # Longest prefix first prevents replacing /lib inside /usr/lib twice.
-        replacements = [(p, str(self.root) + p) for p in ['/sys/', '/dev/', '/etc/']]
+        replacements = [(p, str(self.root) + p) for p in ['/sys/', '/dev/', '/etc/', '/opt/', '/run/']]
         text = (ROOT / 'rootfs/overlay/usr/bin/jh7110-test-graphics').read_text()
         import re
         text = re.sub(r'(?<![\w/])(/usr/lib/|/lib/)', lambda m: str(self.root) + m[0], text)
@@ -201,11 +202,10 @@ class Runtime(unittest.TestCase):
         self.assertIn('firmware is missing', result.stdout)
 
     def test_x11_software_renderer_is_a_warning(self):
-        # The image configures modesetting with AccelMethod none on purpose, so
-        # a software GLX/EGL renderer is the designed X11 path.  It must not be
-        # reported as GPU acceleration, and it must not fail the run either:
-        # Vulkan is what proves the GPU works.
+        # The application renderer is independent of Xorg's glamor context.
+        self.write('run/jh7110-xorg/status', 'PowerVR glamor (/dev/dri/card1) PowerVR BXE-4-32')
         result = self.graphics(renderer='llvmpipe', vulkan_renderer='PowerVR Rogue')
+        self.assertIn('PASS LightDM Xorg', result.stdout)
         self.assertIn('PASS Vulkan', result.stdout)
         self.assertIn('WARN OpenGL', result.stdout)
         self.assertNotIn('FAIL OpenGL', result.stdout)
@@ -218,8 +218,10 @@ class Runtime(unittest.TestCase):
         # non-zero status is part of the designed path rather than a defect.
         # Judging GL/EGL by the exit code alone failed the whole diagnostic on a
         # healthy board, and no test caught it because every stub exited 0.
+        self.write('run/jh7110-xorg/status', 'software (GBM draw failed)')
         result = self.graphics(renderer='llvmpipe', vulkan_renderer='PowerVR Rogue',
                                failing=['eglinfo'])
+        self.assertIn('WARN LightDM Xorg', result.stdout)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('PASS Vulkan', result.stdout)
         self.assertIn('WARN EGL', result.stdout)

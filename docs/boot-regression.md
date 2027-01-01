@@ -39,9 +39,9 @@
   并验证根设备和 ext4 类型。扩容失败仍明确报错，不伪造完成标志。
 - 首次初始化最多 300 秒，PVR 初始化最多 30 秒，避免无限阻塞登录。
   首次设密超时不会解锁 root；重新启动设备，在 HDMI 上完成设密。
-- Xorg modesetting 默认关闭 glamor 加速，先恢复稳定登录路径。
-  这意味着默认 X11 桌面不承诺 GPU 加速；PVR/Vulkan/EGL 包仍保留，独立测试。
-  必须实测通过后才能移除 `/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf` 恢复自动加速。
+- LightDM 启动时先验证 PowerVR 的 GBM 绘制，再尝试 Xorg glamor。
+  软件回退保留 `/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf`。
+  通过 `jh7110-info` 核实实际路径，按[图形验收说明](graphics.md)进行实板测试。
 - 保留 Mars 自身 DTS 和已有 GPIO15 HDMI HPD 修正，不套用 VF2 DTB。
 
 ## 检查与实板验收

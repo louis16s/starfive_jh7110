@@ -1,0 +1,163 @@
+#!/usr/bin/python3 -I
+"""Start the LightDM X server on PowerVR only after a successful KMS draw."""
+import os
+from pathlib import Path
+import re
+import select
+import signal
+import subprocess
+import sys
+import time
+
+XORG = "/usr/lib/xorg/Xorg"
+PVR = Path("/opt/jh7110/pvr")
+CONFIG = Path("/usr/share/jh7110/xorg-glamor")
+RUN = Path("/run/jh7110-xorg")
+DRM = Path("/sys/class/drm")
+DEV = Path("/dev/dri")
+X11 = Path("/etc/X11")
+DISABLE = Path("/etc/jh7110/disable-gpu")
+CMDLINE = Path("/proc/cmdline")
+PROBE_TIMEOUT = 6
+START_TIMEOUT = 15
+
+
+def display_device(args):
+    # Never override an administrator's X server, display fd or device choice.
+    if ({"-config", "-configdir", "-logfile", "-displayfd"} & set(args)
+            or not (CONFIG / "20-jh7110.conf").is_file()
+            or (X11 / "xorg.conf").exists() or DISABLE.exists()
+            or "jh7110.gpu=off" in CMDLINE.read_text().split()
+            or (RUN / "failed").exists()):
+        return None
+    configs = list((X11 / "xorg.conf.d").glob("*.conf"))
+    if (len(configs) != 1 or configs[0].name != "20-jh7110-safe-desktop.conf"
+            or 'Option "AccelMethod" "none"' not in configs[0].read_text(errors="replace")):
+        return None
+    # The RGX GPU and display controller can enumerate in either order.
+    for connector in sorted(DRM.glob("card*-HDMI-A-*/status")):
+        card = connector.parent.name.split("-")[0]
+        if re.fullmatch(r"card[0-9]+", card) and (DEV / card).exists():
+            return DEV / card
+    return None
+
+
+def status(message):
+    print("jh7110-xorg:", message, file=sys.stderr, flush=True)
+    try:
+        (RUN / "status").write_text(message + "\n")
+        (RUN / "status").chmod(0o644)
+    except OSError:
+        pass
+
+
+def wait_for_display(ready, args):
+    # Xorg writes the display number and newline separately. Closing the pipe
+    # after one digit can kill it on the second write. Bound both reads.
+    deadline = time.monotonic() + START_TIMEOUT
+    data = b""
+    while len(data) < 16:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not select.select([ready], [], [], remaining)[0]:
+            break
+        chunk = ready.read(16)
+        if not chunk:
+            break
+        data += chunk
+        if data.endswith(b"\n"):
+            return data[:-1].isdigit() and ":" + data[:-1].decode("ascii") in args
+    return False
+
+
+def accelerated(args, device, parent):
+    lib = PVR / "lib"
+    env = dict(os.environ, LD_LIBRARY_PATH=str(lib), LIBGL_DRIVERS_PATH=str(lib / "dri"),
+               MESA_LOADER_DRIVER_OVERRIDE="pvr", EGL_PLATFORM="gbm", KMSDEVICE=str(device))
+    log = RUN / "Xorg.log"
+    child = None
+    stopping = False
+
+    def forward(signum, frame):
+        nonlocal stopping
+        if signum != signal.SIGHUP:
+            stopping = True
+        if child is not None:
+            try:
+                os.kill(child.pid, signum)
+            except ProcessLookupError:
+                pass
+
+    for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+        signal.signal(sig, forward)
+    try:
+        child = subprocess.Popen([PVR / "bin/egl-check", "--gbm", device], env=env)
+        if child.wait(timeout=PROBE_TIMEOUT) != 0:
+            raise RuntimeError("GBM draw failed")
+        if stopping:
+            return 0
+
+        # Xorg can accept connections even after silently disabling glamor.
+        # Check this launch's log before signalling readiness to LightDM.
+        log.unlink(missing_ok=True)
+        read_fd, write_fd = os.pipe()
+        with os.fdopen(read_fd, "rb", buffering=0) as ready:
+            with os.fdopen(write_fd, "wb"):
+                child = subprocess.Popen(
+                    [XORG, *args, "-configdir", CONFIG, "-logfile", log,
+                     "-displayfd", str(write_fd)], env=env, pass_fds=(write_fd,))
+            if not wait_for_display(ready, args):
+                raise RuntimeError("Xorg failed to become ready")
+        text = log.read_text(errors="replace")
+        renderer = re.search(r"modeset\(0\): glamor X acceleration enabled on (.+)", text)
+        if (not renderer or not re.search(r"powervr|rogue|bxe", renderer[1], re.I)
+                or re.search(r"llvmpipe|softpipe|software rasterizer", renderer[1], re.I)
+                or "modeset(0): glamor initialized" not in text):
+            raise RuntimeError("Xorg did not confirm PowerVR glamor")
+        if stopping or os.getppid() != parent:
+            return 0
+        if child.poll() is not None:
+            raise RuntimeError("Xorg exited before login")
+        status(f"PowerVR glamor ({device}) {renderer[1]}")
+        # LightDM identifies its X server by the sender PID of SIGUSR1.
+        os.kill(parent, signal.SIGUSR1)
+        code = child.wait()
+        if code and not stopping:
+            status("Xorg exited abnormally, using software on next start")
+            (RUN / "failed").touch()
+        else:
+            status("Xorg stopped")
+        return code
+    finally:
+        if child is not None and child.poll() is None:
+            child.terminate()
+            try:
+                child.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                child.kill()
+                child.wait()
+        if stopping:
+            sys.exit(0)
+
+
+def main(args):
+    parent = os.getppid()
+    reason = "automatic acceleration unavailable or disabled"
+    try:
+        RUN.mkdir(mode=0o755, exist_ok=True)
+        RUN.chmod(0o755)
+        device = display_device(args)
+        if device and parent > 1 and signal.getsignal(signal.SIGUSR1) == signal.SIG_IGN:
+            try:
+                return accelerated(args, device, parent)
+            except (OSError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                reason = str(exc)
+                (RUN / "failed").touch()
+    except OSError as exc:
+        reason = str(exc)
+    # Replace the wrapper so the safe X server talks directly to LightDM.
+    status(f"software ({reason})")
+    os.execv(XORG, [XORG, *args])
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

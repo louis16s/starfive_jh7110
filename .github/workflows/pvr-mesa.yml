@@ -1,4 +1,4 @@
-name: Build optional JH7110 PowerVR Mesa
+name: Build JH7110 PowerVR Mesa
 on:
   workflow_dispatch:
 permissions:

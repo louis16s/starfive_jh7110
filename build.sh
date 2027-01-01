@@ -22,8 +22,8 @@ Commands:
   kernel          Build the locked BSP kernel (requires the cross toolchain)
   uboot           Build the board-selected U-Boot (requires the cross toolchain)
   opensbi         Build the board-selected OpenSBI (requires the cross toolchain)
-  gpu-package     Build the locked, license-approved IMG BXE-4-32 PVR Debian package
-  pvr-mesa        Build the optional private PowerVR EGL/GLES package for both boards
+  gpu-package     Build the IMG BXE-4-32 DDK and private PowerVR Mesa Debian packages
+  pvr-mesa        Build only the private PowerVR EGL/GLES package for both boards
   rootfs          Build the Debian Trixie riscv64 directory rootfs
   install-kernel  Extract the built kernel package and generate the initrd
   compress        Compress the assembled image and write a SHA256 file

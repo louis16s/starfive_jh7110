@@ -156,7 +156,10 @@ if [[ -s /usr/lib/libPVROCL.so && -s /etc/OpenCL/vendors/IMG.icd ]]; then
     print_status 'OpenCL' 'IMG ICD present'
 fi
 if [[ -s /opt/jh7110/pvr/lib/dri/pvr_dri.so && -x /opt/jh7110/pvr/bin/egl-check ]]; then
-    print_status 'EGL/GLES' 'optional PVR driver present (test: jh7110-gpu egl)'
+    print_status 'EGL/GLES' 'PVR driver present (test: jh7110-gpu egl)'
+fi
+if [[ -r /run/jh7110-xorg/status ]]; then
+    print_status 'LightDM Xorg' "$(< /run/jh7110-xorg/status)"
 fi
 render_nodes=0
 for node in /dev/dri/renderD*; do

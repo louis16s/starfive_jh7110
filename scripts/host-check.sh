@@ -6,7 +6,8 @@ set -Eeuo pipefail
 export PATH="$PATH:/usr/sbin:/sbin"
 readonly REQUIRED_COMMANDS=(
     bash git python3 curl file make awk sed find sort rsync mmdebstrap arch-test tar zstd patch flock dpkg-query
-    riscv64-linux-gnu-gcc dtc dpkg-deb depmod chroot sfdisk losetup truncate
+    riscv64-linux-gnu-gcc riscv64-linux-gnu-g++ meson ninja pkg-config wayland-scanner
+    dtc dpkg-deb depmod chroot sfdisk losetup truncate
     mkfs.vfat mkfs.ext4 debugfs dumpe2fs e2fsck fsck.fat tune2fs mount umount findmnt
     blkid realpath xz sha256sum sync fdtget fdtput lsinitramfs
 )

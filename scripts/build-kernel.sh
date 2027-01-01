@@ -39,6 +39,7 @@ pin_build_timestamps
 mkdir -p "$output_dir"
 kernel_make() {
     env -u BOARD -u BUILD_TYPE -u MAKEFLAGS -u MFLAGS -u MAKEOVERRIDES \
+        LOCALVERSION= JH7110_KERNEL_DTB="$KERNEL_DTB" \
         MAKEFILES="$REPO_ROOT/scripts/lib/rogue-kbuild.mk" \
         make -C "$kernel_source" O="$output_dir" ARCH=riscv \
         CROSS_COMPILE="$cross_compile" CC="$compiler" "$@"
@@ -46,6 +47,10 @@ kernel_make() {
 
 kernel_make "$KERNEL_DEFCONFIG"
 kernel_config="$kernel_source/scripts/config"
+# Keep uname, /lib/modules, the Debian package names and boot files in sync.
+# An explicitly empty LOCALVERSION above suppresses setlocalversion's SCM '+'.
+"$kernel_config" --file "$output_dir/.config" --disable LOCALVERSION_AUTO \
+    --set-str LOCALVERSION "-jh7110-$BOARD_ID"
 for symbol in VT VT_CONSOLE HW_CONSOLE FB FRAMEBUFFER_CONSOLE DRM_FBDEV_EMULATION HID HID_GENERIC USB_HID INPUT_EVDEV; do
     "$kernel_config" --file "$output_dir/.config" --enable "$symbol"
 done
@@ -87,7 +92,9 @@ desktop_features=(
     IP6_NF_IPTABLES IP6_NF_FILTER IP6_NF_NAT NETFILTER_XT_MATCH_ADDRTYPE
     NETFILTER_XT_MATCH_COMMENT
 )
-desktop_modules=(OVERLAY_FS BRIDGE VETH WIREGUARD)
+# PCIe Wi-Fi is not needed to mount the local root. Load the driver and its
+# firmware on demand, after the complete Debian firmware tree is available.
+desktop_modules=(OVERLAY_FS BRIDGE VETH WIREGUARD IWLWIFI IWLDVM IWLMVM)
 for symbol in "${desktop_features[@]}"; do
     "$kernel_config" --file "$output_dir/.config" --enable "$symbol"
 done
@@ -95,6 +102,10 @@ for symbol in "${desktop_modules[@]}"; do
     "$kernel_config" --file "$output_dir/.config" --module "$symbol"
 done
 kernel_make olddefconfig
+for symbol in IWLWIFI IWLDVM IWLMVM; do
+    grep -qx "CONFIG_${symbol}=m" "$output_dir/.config" \
+        || die "Intel Wi-Fi must load from the rootfs: CONFIG_$symbol=m"
+done
 for symbol in "${desktop_features[@]}" "${desktop_modules[@]}"; do
     grep -Eqx "CONFIG_${symbol}=(y|m)" "$output_dir/.config" \
         || die "required desktop feature missing: CONFIG_$symbol"
@@ -123,6 +134,8 @@ stage_kernel_patch drivers/net/wireless/eswin/fullmac/ecrnx_main.c eswin-cfg8021
 stage_kernel_patch drivers/gpu/drm/img/img-rogue/services/server/env/linux/pvr_platform_drv.c \
     pvr-platform.patch
 kernel_make -j"$jobs" Image modules dtbs
+kernel_release=$(<"$output_dir/include/config/kernel.release")
+[[ "$kernel_release" == *"-jh7110-$BOARD_ID" ]] || die "wrong board kernel release: $kernel_release"
 
 build_desktop_dtb() {
     if [[ "$board" == mars ]]; then
@@ -260,6 +273,21 @@ deb_files=("$package_output_root"/*.deb)
 package_metadata=("$package_output_root"/*.buildinfo "$package_output_root"/*.changes)
 shopt -u nullglob
 [[ ${#deb_files[@]} -gt 0 ]] || die "kernel build produced no Debian packages"
+for kind in image headers; do
+    deb="$package_output_root/linux-$kind-${kernel_release}_${KERNEL_PACKAGE_VERSION}_riscv64.deb"
+    [[ -s "$deb" && $(dpkg-deb -f "$deb" Package) == "linux-$kind-$kernel_release" &&
+       $(dpkg-deb -f "$deb" Version) == "$KERNEL_PACKAGE_VERSION" &&
+       $(dpkg-deb -f "$deb" Architecture) == riscv64 ]] \
+        || die "missing or misnamed board package: $deb"
+    for other in "$package_output_root"/linux-"$kind"-*.deb "$package_dir"/linux-"$kind"-*.deb; do
+        [[ ! -e "$other" || "${other##*/}" == "${deb##*/}" ]] \
+            || die "stale kernel package $other; move it out of the build directory"
+    done
+done
+image_deb="$package_output_root/linux-image-${kernel_release}_${KERNEL_PACKAGE_VERSION}_riscv64.deb"
+packaged_dtbs=$(dpkg-deb --fsys-tarfile "$image_deb" | tar -tf - | sed -nE '/\.dtbo?$/p')
+[[ "$packaged_dtbs" == "./usr/lib/linux-image-$kernel_release/starfive/$KERNEL_DTB" ]] \
+    || die "kernel package must contain only $KERNEL_DTB, found: $packaged_dtbs"
 for deb_file in "${deb_files[@]}"; do
     install -m 0644 "$deb_file" "$package_dir/"
 done
@@ -273,7 +301,7 @@ done
 # from one of them is - and that tree's bytes hold the kernel's inode and
 # directory-entry allocation decisions as well.  So two runs of one commit are
 # compared on what the build printed, which for these files is this.
-for package_file in "$package_dir"/*.deb "$package_dir"/*.buildinfo \
+for package_file in "$package_dir"/linux-*.deb "$package_dir"/*.buildinfo \
                     "$package_dir"/*.changes; do
     [[ -f "$package_file" ]] || continue
     printf 'kernel package: %s is %s bytes, sha256 %s\n' \
@@ -285,7 +313,4 @@ done
 dtb_path="$output_dir/arch/riscv/boot/dts/starfive/$KERNEL_DTB"
 [[ -f "$dtb_path" ]] || die "kernel build did not produce $KERNEL_DTB"
 
-kernel_release_file="$output_dir/include/config/kernel.release"
-[[ -s "$kernel_release_file" ]] || die "kernel release file is missing: $kernel_release_file"
-kernel_release=$(<"$kernel_release_file")
 printf 'kernel build complete: %s (%s), packages: %s\n' "$board" "$kernel_release" "$package_dir"

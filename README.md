@@ -348,7 +348,7 @@ jh7110-gpu vulkan
 jh7110-gpu opencl
 ~~~
 
-可选 `jh7110-pvr-mesa` 扩展为单个进程提供 PowerVR EGL/GLES。安装后用 `jh7110-gpu egl` 检查离屏渲染和像素回读。默认 XFCE 会话继续使用系统 Mesa 和 X11 modesetting。查看[硬件验收与驱动安装](docs/graphics.md)。
+两板镜像均预装 `jh7110-pvr-mesa`。LightDM 默认探测 PowerVR，通过 GBM 显示缓冲绘制、像素回读和 Xorg 日志检查后启用 glamor。探测失败、启动超时或 Xorg 未确认加速时，自动回到软件显示。用 `jh7110-info` 查看状态，`jh7110-gpu egl` 测试离屏渲染。普通 GLX 应用仍使用系统 Mesa。详见[实板验收与关闭加速](docs/graphics.md)。
 
 ## 构建
 

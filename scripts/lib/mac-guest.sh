@@ -23,7 +23,8 @@ fi
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 report "Debian ready"
 home=/opt/jh-build
-if [[ ! -e /opt/jh-ready ]]; then
+# Older builder disks already contain the offline preview dependencies.
+if [[ ! -e /opt/jh-ready || ( "$target" == fast && ! -e /opt/jh-ready-mesa ) ]]; then
     report "Installing Debian build tools"
     # Debian cloud images ship HTTP URLs, which may be filtered by an
     # upstream proxy. This change is scoped to the builder only.
@@ -36,6 +37,8 @@ if [[ ! -e /opt/jh-ready ]]; then
         gawk gpg libc6-dev-riscv64-cross libpython3-dev python3-setuptools \
         libncurses-dev libssl-dev mmdebstrap mount patch qemu-user qemu-user-binfmt \
         rsync gcc-riscv64-linux-gnu python3-yaml swig u-boot-tools util-linux xz-utils zstd \
+        g++-riscv64-linux-gnu libwayland-bin libwayland-dev wayland-protocols meson \
+        ninja-build pkg-config python3-mako python3-packaging python3-ply \
         python3-gi gir1.2-gtk-3.0 xvfb xauth fonts-noto-cjk adwaita-icon-theme librsvg2-common
     update-binfmts --enable
     id builder >/dev/null 2>&1 || useradd -m -s /bin/bash builder
@@ -44,7 +47,7 @@ if [[ ! -e /opt/jh-ready ]]; then
     install -d -o builder -g builder "$home" "$home/cache" "$home/ccache" "$home/sources"
     apt-get clean
     systemctl disable --now apt-daily.timer apt-daily-upgrade.timer
-    touch /opt/jh-ready
+    touch /opt/jh-ready /opt/jh-ready-mesa
 fi
 cd "$home"
 # The same work path makes compiler cache hits possible even after a reboot.

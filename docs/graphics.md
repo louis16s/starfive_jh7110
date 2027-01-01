@@ -65,7 +65,8 @@ SHA256，并通过 dpkg 安装 firmware、PVR userspace、Vulkan 和 OpenCL ICD�
 安装包会启用 `jh7110-pvr.service`，仅请求加载 `pvrsrvkm`（也支持
 内建驱动）。锁定的 6.12 显示驱动是 `vs_drm`，不再调用旧版
 `rc.pvr` 加载不存在的 `drm_starfive`，关机时也不主动卸载显示驱动。Mesa 的 GBM/EGL、Wayland
-和通用 Vulkan loader 来自 Debian；真正的 PowerVR 渲染取决于选中的
+和通用 Vulkan loader 默认来自 Debian。LightDM 单独为通过探测的 Xorg 选择私有
+Mesa。PowerVR 渲染取决于选中的
 6.12 BSP 内核、Mars/VF2 DTB、firmware 和 DDK ABI 是否匹配。CI 能验证
 打包和安装，不能代替两块实板的 DRM/Vulkan/HDMI 验收。
 
@@ -74,7 +75,8 @@ SHA256，并通过 dpkg 安装 firmware、PVR userspace、Vulkan 和 OpenCL ICD�
 在桌面终端运行 `jh7110-test-graphics`，保存完整输出。它检查 PVR 内核
 模块、firmware、DRM 节点、HDMI 状态与模式、Vulkan、EGL 和 OpenGL。
 `drm_info` 成功和 `/dev/dri/card0` 存在只能说明 DRM 路径存在，必须核对
-Vulkan device 和 GL renderer，不能把 llvmpipe 当作 GPU 通过。Vulkan 枚举、可选的 EGL 绘制和显示连接分别判定。
+Vulkan device 和 GL renderer，不能把 llvmpipe 当作 GPU 通过。分别检查
+Xorg 加速、Vulkan 枚举、EGL 绘制和 HDMI 连接。
 
 黑屏时从串口查看 `journalctl -b -u lightdm` 和
 `journalctl -b -k`，关注 drm/hdmi/pvr、deferred probe 和电源错误。
@@ -104,21 +106,41 @@ jh7110-gpu opencl
 Vulkan 需要显示 PowerVR 设备。OpenCL 需要列出具体设备，单独的平台名
 不能证明计算可用。可以在 `vulkan` 或 `opencl` 后面追加待测程序和参数。
 
-### 可选 EGL/GLES
+### 默认尝试 PowerVR 加速
 
-锁定的 DDK 缺少通用 EGL 运行库。`make pvr-mesa` 用
+两板镜像都预装 `jh7110-pvr-mesa`。它由
 [StarFive Buildroot 的 Mesa 补丁集](https://github.com/starfive-tech/buildroot/tree/70e7c10de57195237ee4ae95f3c87637a39429b0/package/mesa3d)
-及校验过的 Mesa 22.1.3 构建单独扩展。也可以运行 **Build optional JH7110 PowerVR Mesa**
-工作流。将 `build/pvr-mesa/` 下的包和校验文件复制到板上，在同一目录运行以下命令。
+和锁定的 Mesa 22.1.3 构建，依赖 `jh7110-pvr-rogue (= 1.19.6345021-4)`。
+
+LightDM 在启动 Xorg 前按 HDMI 接口选择显示控制器，设备编号可变。
+`egl-check --gbm` 最多用 6 秒检查 GLES 扩展，把 XRGB8888 扫描输出缓冲
+导入 EGL，绘制三角形并读取三角形内外两个像素。只有 PowerVR 渲染器通过
+检查，启动器才为本次 Xorg 进程加载 `/opt/jh7110/pvr` 下的库。
+Xorg 须在 15 秒内报告就绪，且本次日志须同时确认主屏使用 PowerVR 和
+glamor 初始化成功。失败时，启动器保留原来的显示号、认证文件、VT 和
+输入设置，用系统库和 `AccelMethod "none"` 重启 Xorg。本次开机不再重试加速。
+已配置其他 Xorg 配置文件的系统保留原设置。
+
+在桌面终端运行以下命令。SSH 下可先用 `jh7110-info` 查看登录显示状态。
 
 ~~~sh
-sha256sum -c jh7110-pvr-mesa_22.1.3-1_riscv64.deb.sha256
-sudo apt install ./jh7110-pvr-mesa_22.1.3-1_riscv64.deb
+jh7110-info
+jh7110-test-graphics
 jh7110-gpu egl
 ~~~
 
-该包依赖 `jh7110-pvr-rogue (= 1.19.6345021-4)`。它安装在 `/opt/jh7110/pvr`
-下，保留系统 GLVND、Mesa 和 LightDM 配置。`jh7110-gpu egl` 会建立离屏
+`/run/jh7110-xorg/status` 中的 `PowerVR glamor` 表示本次启动通过检查，
+`software` 后面会列出回退原因。检查 `/run/jh7110-xorg/Xorg.log` 和
+`/var/log/lightdm/x-0.log`，再实测 HDMI 热插拔、注销重登、窗口拖动和播放视频。
+通用 QEMU 没有 JH7110 GPU，无法确认加速、帧率和 HDMI 稳定性。
+
+如果画面异常，可在启动参数中追加 `jh7110.gpu=off`。也可以通过 SSH 或
+串口执行 `sudo touch /etc/jh7110/disable-gpu`，下次启动将直接使用软件显示。
+要恢复自动探测，删除这个标记文件并重启，确保没有上述启动参数。
+
+### 应用 EGL/GLES
+
+`jh7110-gpu egl` 会建立离屏
 EGL 上下文、编译 GLES 着色器、绘制三角形并检验内部和外部像素。
 驱动初始化失败、像素不符或使用软件渲染器都会返回非零。硬件通过后，
 可以用 `jh7110-gpu egl 程序 参数` 试用支持 EGL 的应用。GLX 应用不会因此
@@ -126,7 +148,7 @@ EGL 上下文、编译 GLES 着色器、绘制三角形并检验内部和外部�
 
 ### XFCE 默认设置
 
-X11 保留 modesetting 的软件显示路径，并默认关闭 XFWM 合成，减少
+X11 保留 modesetting 的软件回退路径，并默认关闭 XFWM 合成，减少
 窗口移动与重绘的额外合成开销。内存交换采用 LZ4 zram，逻辑容量为
 内存的 25%，物理内存按需占用。
 
@@ -150,11 +172,8 @@ X11 保留 modesetting 的软件显示路径，并默认关闭 XFWM 合成，减
 或 Vulkan 报软件渲染 / 没有 PowerVR 证据时返回失败；无相关 dmesg 行
 不会提前退出。两处判定按"是否属于本镜像的设计路径"区分：
 
-- OpenGL 与 EGL 报 llvmpipe 只记 WARN 并计入警告，不计失败。X11 走
-  modesetting，且镜像默认 `AccelMethod none`
-  （`/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf`），软件 GLX/EGL
-  是设计结果而不是 GPU 故障；硬件加速由 Vulkan 一项负责证明。报成
-  FAIL 会让每次桌面自检都在正常配置下失败。
+- 系统 GLX 与 EGL 报 llvmpipe 时记 WARN。应用的 GLX 渲染器和 Xorg 的
+  glamor 加速相互独立。另看 LightDM Xorg 状态和 PowerVR GLES 绘制结果。
   **这一路的判据是输出里的 renderer 证据而不是退出码**：没有 DRI2 screen
   可挂时 `eglinfo -B` 会打完一整份 llvmpipe 报告再以 2 退出，所以退出码只在
   输出里没有任何 renderer 证据时用来区分"工具自己坏了"和"工具没认出 GPU"。

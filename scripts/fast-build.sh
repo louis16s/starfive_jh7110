@@ -38,7 +38,7 @@ as_root() {
 }
 # dpkg uses slow XZ by default on Debian. Zstd keeps the installed payload
 # identical and also speeds up unpacking it under RISC-V emulation.
-DPKG_DEB_COMPRESSOR_TYPE=zstd DPKG_DEB_COMPRESSOR_LEVEL=3 make gpu-package
+FAST=1 DPKG_DEB_COMPRESSOR_TYPE=zstd DPKG_DEB_COMPRESSOR_LEVEL=3 make gpu-package
 as_root rootfs CACHE_BASE=1
 ./scripts/verify-rootfs-login.sh "$board"
 if ! python3 scripts/build-cache.py restore "$board"; then

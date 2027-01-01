@@ -2,6 +2,8 @@
 """Host-side regression checks, not a replacement for hardware boot tests."""
 from pathlib import Path
 import configparser
+import os
+import shutil
 import subprocess
 import tempfile
 import unittest
@@ -34,7 +36,6 @@ class Initramfs(unittest.TestCase):
     pvr = ("rgx.fw.36.50.54.182", "rgx.sh.36.50.54.182")
     regdb = ("regulatory.db", "regulatory.db.p7s", "regulatory.db-upstream",
              "regulatory.db.p7s-upstream")
-    hook = "etc/initramfs-tools/hooks/jh7110-iwlwifi"
 
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -46,17 +47,17 @@ class Initramfs(unittest.TestCase):
                         *("usr/sbin/" + name for name in self.tools),
                         *("usr/lib/firmware/" + name for name in self.pvr)]
 
-    def run_check(self, entries=None, status=0):
+    def run_check(self, entries=None, status=0, release="6.12.5+"):
         command = 'check_boot_inputs "$2"'
         if entries is not None:
             (self.root / "archive").write_text("\n".join(entries) + "\n")
-            command = 'verify_initramfs "$2/archive" "$2" 6.12.5+'
+            command = 'verify_initramfs "$2/archive" "$2" "$4"'
         return subprocess.run(["bash", "-euc", """
             die() { echo "$*" >&2; exit 1; }
             source "$1"
             status=$3
             lsinitramfs() { cat "$1"; return "$status"; }
-        """ + command, "bash", ROOT / "scripts/lib/initramfs.sh", self.root, str(status)],
+        """ + command, "bash", ROOT / "scripts/lib/initramfs.sh", self.root, str(status), release],
             text=True, capture_output=True)
 
     def test_both_layouts_and_historical_fixture(self):
@@ -94,12 +95,8 @@ class Initramfs(unittest.TestCase):
         packages = read("rootfs/packages/board-tools.list").splitlines()
         for package in ("firmware-realtek", "firmware-iwlwifi"):
             self.assertIn(package, packages)
-        hook = self.root / self.hook
-        hook.parent.mkdir(parents=True)
-        hook.touch()
-        subprocess.run([ROOT / "rootfs/overlay" / self.hook, "prereqs"], check=True)
         names = subprocess.check_output(["bash", "-ec",
-            'source "$1"; printf "%s\\n" "${boot_network_firmware[@]}"', "bash",
+            'source "$1"; printf "%s\\n" "${root_network_firmware[@]}"', "bash",
             ROOT / "scripts/lib/initramfs.sh"], text=True).splitlines()
         for name in names:
             path = self.firmware / name
@@ -111,16 +108,81 @@ class Initramfs(unittest.TestCase):
             path.touch(mode=0o755)
         result = self.run_check()
         self.assertEqual(result.returncode, 0, result.stderr)
-        files = self.entries + ["usr/lib/firmware/" + name for name in names]
+        files = self.entries + ["usr/lib/firmware/rtl_nic/rtl8125b-2.fw"]
         self.assertEqual(self.run_check(files).returncode, 0)
+        self.assertIn("rtl8125b-2.fw", self.run_check(self.entries).stderr)
         for name in ("rtl_nic/rtl8125b-2.fw", "iwlwifi-ty-a0-gf-a0.pnvm", "iwlwifi-6000-4.ucode"):
             with self.subTest(missing=name):
-                self.assertIn(name, self.run_check([s for s in files if not s.endswith(name)]).stderr)
                 (self.firmware / name).write_bytes(b"")
                 self.assertIn(name, self.run_check().stderr)
                 (self.firmware / name).write_bytes(b"payload")
         (self.root / "usr/sbin/e2fsck").chmod(0o644)
         self.assertIn("e2fsck", self.run_check().stderr)
+
+    def test_delayed_wifi_requires_runtime_modules_on_both_boards(self):
+        for board in ("mars", "visionfive2"):
+            release = "6.12.5-jh7110-" + board
+            entries = [entry.replace("6.12.5+", release) for entry in self.entries]
+            base = f"usr/lib/modules/{release}/kernel/drivers/net/wireless/intel/iwlwifi/"
+            aliases = self.root / f"usr/lib/modules/{release}/modules.alias"
+            aliases.parent.mkdir(parents=True)
+            aliases.write_text("alias pci:v00008086d* other\n")
+            self.assertIn("module aliases", self.run_check(entries, release=release).stderr)
+            aliases.write_text("alias pci:v00008086d* iwlwifi\n")
+            for name in ("iwlwifi.ko", "dvm/iwldvm.ko", "mvm/iwlmvm.ko"):
+                self.assertIn(name, self.run_check(entries, release=release).stderr)
+                path = self.root / base / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b"module")
+            result = self.run_check(entries, release=release)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            bad = self.run_check(entries + [base + "iwlwifi.ko"], release=release)
+            self.assertIn("after mounting root", bad.stderr)
+
+
+class KernelPackage(unittest.TestCase):
+    def test_dtb_installation_is_scoped_to_the_selected_board(self):
+        for board in ("mars", "visionfive2"):
+            dtb = subprocess.check_output(
+                ["bash", "-ec", 'source "board/$1/profile.conf"; printf %s "$KERNEL_DTB"',
+                 "profile", board], cwd=ROOT, text=True)
+            for directory in ("arch/riscv/boot/dts", "drivers/other"):
+                result = subprocess.check_output(
+                    ["make", "-s", "--no-print-directory", "-f", "scripts/lib/rogue-kbuild.mk",
+                     "-f", "-", "obj=" + directory, "JH7110_KERNEL_DTB=" + dtb, "check"],
+                    cwd=ROOT, input='dtbs := all\ncheck:\n\t@echo "$(dtbs)"\n', text=True)
+                self.assertEqual(result.strip(), "starfive/" + dtb if directory.startswith("arch/") else "all")
+
+    def test_cross_board_packages_rejected_before_unpacking(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in ("board", "configs"):
+                shutil.copytree(ROOT / name, root / name)
+            for name in ("install-kernel-into-rootfs.sh", "lib/build-timestamps.sh", "lib/initramfs.sh"):
+                dest = root / "scripts" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(ROOT / "scripts" / name, dest)
+            tools = root / "bin"
+            tools.mkdir()
+            for tool in ("depmod", "chroot", "lsinitramfs", "sha256sum", "dpkg-deb"):
+                stub = tools / tool
+                stub.write_text("#!/bin/sh\n" + ("echo linux-image-6.12.5-jh7110-visionfive2\n"
+                                                  if tool == "dpkg-deb" else "exit 9\n"))
+                stub.chmod(0o755)
+            folder = root / "build/mars"
+            (folder / "rootfs/rootfs").mkdir(parents=True)
+            (folder / "packages").mkdir()
+            (folder / "packages/linux-image-mislabelled.deb").touch()
+            release = folder / "kernel/include/config/kernel.release"
+            release.parent.mkdir(parents=True)
+            for board, message in [("visionfive2", "does not match board"), ("mars", "unexpected kernel package")]:
+                release.write_text("6.12.5-jh7110-" + board + "\n")
+                result = subprocess.run(
+                    ["bash", "scripts/install-kernel-into-rootfs.sh", "mars"], cwd=root,
+                    env={"PATH": f"{tools}:{os.environ['PATH']}", "SOURCE_DATE_EPOCH": "1"},
+                    capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(message, result.stderr)
 
 
 class BootConfig(unittest.TestCase):
@@ -470,6 +532,7 @@ class BootConfig(unittest.TestCase):
         # and its keys are checked against the ones that exist, so a mistake is
         # a failure and not a silently different desktop.
         known = {
+            "xserver-command",
             "user-session",
             "greeter-session",
             "greeter-hide-users",
@@ -482,6 +545,7 @@ class BootConfig(unittest.TestCase):
         )
         self.assertEqual(lightdm.sections(), ["Seat:*"])
         self.assertEqual(set(lightdm["Seat:*"]), known)
+        self.assertEqual(lightdm["Seat:*"]["xserver-command"], "/usr/libexec/jh7110-xorg")
         self.assertEqual(lightdm["Seat:*"]["user-session"], "xfce")
         # The two that decide who can get in, spelled out here because a typo
         # in either would leave the greeter offering a name box whose only
@@ -541,6 +605,7 @@ class BootConfig(unittest.TestCase):
         # memory gets wrong.  A file a package provides instead would be listed
         # here, as would one the payload creates itself.
         elsewhere = {
+            "/opt/jh7110/pvr/bin/egl-check",  # installed by jh7110-pvr-mesa
             "/var/log/jh7110-oobe.log",  # created by the install above it
             "/etc/apt/mirrors/jh7110-debian.list",  # generated by jh7110-mirror auto
             "/etc/apt/mirrors/jh7110-security.list",

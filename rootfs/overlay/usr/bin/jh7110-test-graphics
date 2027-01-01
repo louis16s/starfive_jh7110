@@ -113,10 +113,8 @@ probe() {
                 printf 'PASS %s: 发现 PowerVR 设备\n' "$label"
             fi
             ;;
-        # X11 走 modesetting 且镜像默认 AccelMethod=none
-        # （/etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf），所以 GLX 与
-        # EGL 报软件渲染是设计结果，不是 GPU 故障：既不能报 PASS，也不该
-        # 让整份诊断返回失败。硬件加速由上面的 Vulkan 结果负责证明。
+        # Xorg 的 glamor 与应用的 GLX/EGL 使用独立的驱动加载路径。
+        # 应用软件渲染单独报告，不能用来判断 Xorg 是否已启用加速。
         #
         # 这一路按输出里的 renderer 证据分流，不看退出码；退出码只在输出里
         # 没有任何 renderer 证据时，用来区分"工具自己坏了"和"工具没认出 GPU"。
@@ -199,6 +197,15 @@ fi
 if ((headless)); then
     printf "SKIP X11/EGL: 无显示器模式\n"
 elif [[ -n "${DISPLAY:-}" ]]; then
+    if [[ -r /run/jh7110-xorg/status ]]; then
+        xorg_status=$(< /run/jh7110-xorg/status)
+        if [[ "$xorg_status" == "PowerVR glamor ("* ]]; then
+            printf 'PASS LightDM Xorg: %s\n' "$xorg_status"
+        else
+            printf 'WARN LightDM Xorg: %s\n' "$xorg_status"
+            warnings=$((warnings + 1))
+        fi
+    fi
     probe OpenGL glxinfo -B
     probe Display xrandr --current
 else

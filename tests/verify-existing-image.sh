@@ -51,6 +51,6 @@ printf '%s  %s\n' 2970df69f050a4370e4cfcdc34e1004a62cefe78663ef84a46e25c37262459
 install -m 0644 "$audit/boot/Image" build/mars/kernel/arch/riscv/boot/Image
 install -m 0644 "$audit/boot/dtbs/6.12.5+/jh7110-milkv-mars.dtb" build/mars/kernel/arch/riscv/boot/dts/starfive/
 printf '6.12.5+\n' > build/mars/kernel/include/config/kernel.release
-bash scripts/install-kernel-into-rootfs.sh mars
+JH7110_LEGACY_FIXTURE=1 bash scripts/install-kernel-into-rootfs.sh mars
 bash scripts/build-image.sh mars
 echo 'PASS: real kernel payload, target runtime, initrd and ext4 image assembly'

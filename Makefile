@@ -31,6 +31,7 @@ test:
 	python3 tests/test-oobe-backend.py
 	python3 tests/test-oobe-wizard.py
 	python3 tests/test-gpu-runtime.py
+	python3 tests/test-xorg.py
 	python3 tests/test-build-cache.py
 	python3 tests/test-mirrors.py
 	python3 tests/test-build-reproducibility.py
@@ -67,6 +68,7 @@ opensbi:
 
 gpu-package:
 	./scripts/build-gpu-package.sh "$(BOARD)"
+	./scripts/build-pvr-mesa.sh "$(BOARD)"
 
 rootfs:
 	./scripts/build-rootfs.sh "$(BOARD)"

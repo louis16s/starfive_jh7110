@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Identify the Debian base and BSP independently, and cache only BSP deliverables."""
+"""Identify the Debian base, private Mesa and BSP independently. Store verified BSP outputs."""
 import argparse
 import datetime
 import fcntl
@@ -24,6 +24,10 @@ BSP_FILES = [
     "scripts/fetch-sources.sh", "scripts/lib/build-timestamps.sh", "scripts/lib/pinned-date.sh",
     "scripts/build-kernel.sh", "scripts/build-opensbi.sh", "scripts/build-uboot.sh",
     "scripts/lib/rogue-kbuild.mk", "scripts/lib/eswin-cfg80211.patch", "scripts/lib/pvr-platform.patch",
+]
+MESA_FILES = [
+    "scripts/build-pvr-mesa.sh", "scripts/fetch-sources.sh",
+    "scripts/lib/build-timestamps.sh", "packages/gpu/egl-check.c", "configs/common.conf",
 ]
 REQUIRED = [
     "kernel/arch/riscv/boot/Image", "kernel/include/config/kernel.release",
@@ -104,8 +108,13 @@ def keys(board, values, lock):
     version = subprocess.check_output([compiler, "--version"], text=True).splitlines()[0]
     settings = [os.environ.get(name) for name in ("KBUILD_BUILD_USER", "KBUILD_BUILD_HOST",
                 "KCFLAGS", "KCPPFLAGS", "KBUILD_BUILD_VERSION", "LOCALVERSION", "CROSS_COMPILE")]
+    mesa_tools = packages(["*riscv64-linux-gnu*", "dpkg", "mmdebstrap", "meson", "ninja-build",
+                           "libwayland-bin", "python3-mako", "python3-ply", "pkg-config"])
+    mesa_inputs = [lock["pvr_mesa"], lock["sources"]["starfive_buildroot"],
+                   lock["sources"]["starfive_pvr_ddk_1_19"], mesa_tools, version]
     return {
         **base_inputs(values, lock),
+        "mesa": key("pvr-mesa", MESA_FILES, mesa_inputs),
         "epoch": epoch,
         "bsp": key("bsp-" + board, files, [epoch, values[:4], values[5:-4], sources, toolchain, version, settings]),
         "pvr": "pvr-" + lock["sources"]["starfive_pvr_ddk_1_19"]["sha256"],

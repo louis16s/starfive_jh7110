@@ -6,6 +6,15 @@ ifeq ($(obj),drivers/gpu/drm/img/img-rogue)
 override .FEATURES := $(filter-out notintermediate,$(.FEATURES))
 endif
 
+# scripts/Makefile.dtbinst normally installs every DTB listed in dtbs-list.
+# Only the chosen board received our 8 GiB and display fixups. Limit the
+# installation list without changing dtb-y or the upstream checkout.
+ifeq ($(obj),arch/riscv/boot/dts)
+ifneq ($(strip $(JH7110_KERNEL_DTB)),)
+override dtbs := starfive/$(JH7110_KERNEL_DTB)
+endif
+endif
+
 # The vendor Makefile embeds the wall clock in every ESWIN compilation
 # command. Use the kernel's UTC timestamp so the module and its build ID
 # survive a clean rebuild and the compiler cache can reuse these objects.

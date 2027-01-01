@@ -57,9 +57,12 @@ mkdir -p "$output_dir"
 # not been run - would otherwise be discovered at the end of it.
 shopt -s nullglob
 early_gpu_packages=("$board_package_dir"/jh7110-pvr-rogue_*.deb)
+early_mesa_packages=("$board_package_dir"/jh7110-pvr-mesa_*.deb)
 shopt -u nullglob
 [[ ${#early_gpu_packages[@]} -eq 1 ]] \
     || die "expected exactly one GPU package in $board_package_dir; run make BOARD=$board gpu-package"
+[[ ${#early_mesa_packages[@]} -eq 1 ]] \
+    || die "expected exactly one PowerVR Mesa package in $board_package_dir; run make BOARD=$board gpu-package"
 
 # shellcheck source=lib/bootstrap.sh
 source "$REPO_ROOT/scripts/lib/bootstrap.sh"
@@ -81,7 +84,7 @@ rsync -a --chown=root:root \
 # trees that were edited on a filesystem that does not, so the mode each
 # helper must have is stated here rather than assumed.
 chmod 0755 "$rootfs_dir/usr/libexec/jh7110-prepare" \
-    "$rootfs_dir/etc/initramfs-tools/hooks/jh7110-iwlwifi" \
+    "$rootfs_dir/usr/libexec/jh7110-xorg" \
     "$rootfs_dir/usr/libexec/jh7110-console-setup" \
     "$rootfs_dir/usr/libexec/jh7110-account" \
     "$rootfs_dir/usr/libexec/jh7110-set-hostname" \
@@ -180,6 +183,8 @@ install -m 0755 "$qemu_path" "$qemu_target"
 
 gpu_deb_name=$(basename "${early_gpu_packages[0]}")
 install -m 0644 "${early_gpu_packages[0]}" "$rootfs_dir/tmp/$gpu_deb_name"
+mesa_deb_name=$(basename "${early_mesa_packages[0]}")
+install -m 0644 "${early_mesa_packages[0]}" "$rootfs_dir/tmp/$mesa_deb_name"
 
 chroot "$rootfs_dir" /usr/bin/env -i \
     HOME=/root PATH=/usr/sbin:/usr/bin:/sbin:/bin \
@@ -188,7 +193,7 @@ chroot "$rootfs_dir" /usr/bin/env -i \
     DEFAULT_LOCALE="$DEFAULT_LOCALE" DEFAULT_LANGUAGE="$DEFAULT_LANGUAGE" \
     SUPPORTED_LOCALES="$SUPPORTED_LOCALES" DEFAULT_USER="$DEFAULT_USER" \
     DEFAULT_HOSTNAME="$DEFAULT_HOSTNAME" \
-    GPU_DEB_NAME="$gpu_deb_name" \
+    GPU_DEB_NAME="$gpu_deb_name" MESA_DEB_NAME="$mesa_deb_name" \
     /bin/bash -Eeuc '
         # Almost every check below is silent when it passes, so a failure
         # would end the build with nothing but an exit status - which is how a
@@ -196,8 +201,8 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         # install to explain.  -E is set, so the trap reaches the loops, and
         # what it prints is the check that failed, path and all.
         trap "echo \"rootfs: check failed: \$BASH_COMMAND\" >&2" ERR
-        dpkg --install "/tmp/$GPU_DEB_NAME"
-        rm -f "/tmp/$GPU_DEB_NAME"
+        dpkg --install "/tmp/$GPU_DEB_NAME" "/tmp/$MESA_DEB_NAME"
+        rm -f "/tmp/$GPU_DEB_NAME" "/tmp/$MESA_DEB_NAME"
         for locale_name in $SUPPORTED_LOCALES; do
             LC_ALL="$locale_name" locale charmap | grep -Fx UTF-8 >/dev/null
         done
@@ -229,6 +234,12 @@ chroot "$rootfs_dir" /usr/bin/env -i \
         test -x /usr/bin/xauth
         test -x /usr/bin/zstd
         test -x /usr/bin/jh7110-gpu
+        test -x /usr/libexec/jh7110-xorg
+        test -x /usr/lib/xorg/Xorg
+        test -s /usr/lib/xorg/modules/libglamoregl.so
+        test -s /usr/share/jh7110/xorg-glamor/20-jh7110.conf
+        test -s /etc/X11/xorg.conf.d/20-jh7110-safe-desktop.conf
+        test -x /opt/jh7110/pvr/bin/egl-check
         test -x /usr/local/bin/jh7110-mirror
         test -x /usr/sbin/wpa_supplicant
         # The BSP trusts the upstream regdb keys in net/wireless/certs.
@@ -551,6 +562,19 @@ CDLL("libOpenCL.so.1").clGetPlatformIDs
 CDLL("libVK_IMG.so").vk_icdGetInstanceProcAddr
 CDLL("libPVROCL.so").clIcdGetPlatformIDsKHR
 CDLL("libpvr_dri_support.so").PVRDRIRegisterVersionedCallbacksV2
+PY
+        # Resolve the private EGL stack in a separate process. No LD_LIBRARY_PATH
+        # is exported to the system, the greeter or the desktop applications.
+        LD_LIBRARY_PATH=/opt/jh7110/pvr/lib python3 -B - <<"PY"
+from ctypes import CDLL
+from pathlib import Path
+prefix = Path("/opt/jh7110/pvr/lib")
+for name, symbol in (("libgbm.so.1", "gbm_bo_create"),
+                     ("libEGL.so.1", "eglInitialize"),
+                     ("libGLESv2.so.2", "glDrawArrays"),
+                     ("dri/pvr_dri.so", "__driDriverGetExtensions_pvr"),
+                     ("dri/starfive_dri.so", "__driDriverGetExtensions_starfive")):
+    getattr(CDLL(str(prefix / name)), symbol)
 PY
         # These carry the identities and the clock of the machine that built the
         # image rather than anything the image is meant to have: dpkg and apt log
